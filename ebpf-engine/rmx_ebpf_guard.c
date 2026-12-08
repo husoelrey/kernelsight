@@ -115,7 +115,12 @@ static int bpf_load_cgroup_skb(const struct bpf_insn *insns, size_t insn_cnt,
     return fd;
 }
 
-static int bpf_link_cgroup(int prog_fd, int cgroup_fd, enum bpf_attach_type attach_type) {
+static int attach_cgroup_prog(int prog_fd, int cgroup_fd, enum bpf_attach_type attach_type,
+                              int *out_link_fd, int *out_used_legacy) {
+    *out_link_fd = -1;
+    *out_used_legacy = 0;
+
+    /* 1. Try modern BPF_LINK_CREATE first (auto-detaches on FD close) */
     union bpf_attr attr;
     memset(&attr, 0, sizeof(attr));
     attr.link_create.prog_fd = (uint32_t)prog_fd;
@@ -124,11 +129,35 @@ static int bpf_link_cgroup(int prog_fd, int cgroup_fd, enum bpf_attach_type atta
     attr.link_create.flags = 0;
 
     int link_fd = sys_bpf(BPF_LINK_CREATE, &attr, sizeof(attr));
-    if (link_fd < 0) {
-        fprintf(stderr, "[guard] BPF_LINK_CREATE(type=%d) failed: %s (errno=%d)\n",
-                (int)attach_type, strerror(errno), errno);
+    if (link_fd >= 0) {
+        *out_link_fd = link_fd;
+        return 0;
     }
-    return link_fd;
+
+    /* 2. Fallback: Android netd/oplus-netd already use BPF_F_ALLOW_MULTI on /sys/fs/cgroup */
+    memset(&attr, 0, sizeof(attr));
+    attr.target_fd = (uint32_t)cgroup_fd;
+    attr.attach_bpf_fd = (uint32_t)prog_fd;
+    attr.attach_type = attach_type;
+    attr.attach_flags = BPF_F_ALLOW_MULTI;
+
+    if (sys_bpf(BPF_PROG_ATTACH, &attr, sizeof(attr)) == 0) {
+        *out_used_legacy = 1;
+        return 0;
+    }
+
+    fprintf(stderr, "[guard] Both BPF_LINK_CREATE and BPF_PROG_ATTACH(type=%d) failed: %s (errno=%d)\n",
+            (int)attach_type, strerror(errno), errno);
+    return -1;
+}
+
+static void detach_cgroup_legacy(int prog_fd, int cgroup_fd, enum bpf_attach_type attach_type) {
+    union bpf_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.target_fd = (uint32_t)cgroup_fd;
+    attr.attach_bpf_fd = (uint32_t)prog_fd;
+    attr.attach_type = attach_type;
+    sys_bpf(BPF_PROG_DETACH, &attr, sizeof(attr));
 }
 
 static int load_guard_prog(const uint8_t *elf, size_t elf_len,
@@ -311,11 +340,16 @@ int main(int argc, char **argv) {
                                    fd_state, fd_rules, fd_buckets, fd_stats);
 
     int link_in = -1, link_out = -1;
-    if (prog_in >= 0) link_in = bpf_link_cgroup(prog_in, cgroup_fd, BPF_CGROUP_INET_INGRESS);
-    if (prog_out >= 0) link_out = bpf_link_cgroup(prog_out, cgroup_fd, BPF_CGROUP_INET_EGRESS);
+    int legacy_in = 0, legacy_out = 0;
+    int rc_in = -1, rc_out = -1;
 
-    if (link_in < 0 || link_out < 0) {
-        fprintf(stderr, "[guard] Failed to attach cgroup BPF links\n");
+    if (prog_in >= 0) rc_in = attach_cgroup_prog(prog_in, cgroup_fd, BPF_CGROUP_INET_INGRESS, &link_in, &legacy_in);
+    if (prog_out >= 0) rc_out = attach_cgroup_prog(prog_out, cgroup_fd, BPF_CGROUP_INET_EGRESS, &link_out, &legacy_out);
+
+    if (rc_in < 0 || rc_out < 0) {
+        fprintf(stderr, "[guard] Failed to attach cgroup BPF programs\n");
+        if (legacy_in) detach_cgroup_legacy(prog_in, cgroup_fd, BPF_CGROUP_INET_INGRESS);
+        if (legacy_out) detach_cgroup_legacy(prog_out, cgroup_fd, BPF_CGROUP_INET_EGRESS);
         if (link_in >= 0) close(link_in);
         if (link_out >= 0) close(link_out);
         if (prog_in >= 0) close(prog_in);
@@ -325,8 +359,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    printf("{\"status\":\"ready\",\"pid\":%d,\"cgroup\":\"%s\",\"links\":2}\n",
-           (int)getpid(), cgroup_path);
+    printf("{\"status\":\"ready\",\"pid\":%d,\"cgroup\":\"%s\",\"mode\":\"%s\",\"links\":2}\n",
+           (int)getpid(), cgroup_path, (legacy_in || legacy_out) ? "multi_attach" : "bpf_link");
     fflush(stdout);
 
     /* Non-blocking stdin line reader + 1-second stats ticker */
@@ -411,9 +445,11 @@ int main(int argc, char **argv) {
     printf("{\"status\":\"stopped\"}\n");
     fflush(stdout);
 
-    /* Closing link_in & link_out automatically detaches both cgroup BPF programs in kernel */
-    close(link_in);
-    close(link_out);
+    /* Cleanly detach both cgroup BPF programs */
+    if (legacy_in) detach_cgroup_legacy(prog_in, cgroup_fd, BPF_CGROUP_INET_INGRESS);
+    if (legacy_out) detach_cgroup_legacy(prog_out, cgroup_fd, BPF_CGROUP_INET_EGRESS);
+    if (link_in >= 0) close(link_in);
+    if (link_out >= 0) close(link_out);
     close(prog_in);
     close(prog_out);
     close(fd_stats);
