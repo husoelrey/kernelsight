@@ -2,7 +2,6 @@ package dev.husoelrey.kernelsight.service
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Process as AndroidProcess
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.AppUidResolver
@@ -12,33 +11,39 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
-import java.io.BufferedWriter
-import java.io.File
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 
 /**
- * Manages the cgroup-eBPF Guard daemon (`librmx_ebpf_guard.so`), rule persistence,
- * and a lightweight persistent root foreground-app watcher.
+ * Per-app Background Internet Blocker & Foreground Download Speed Limiter.
+ *
+ * Uses isolated iptables/ip6tables chains (KS_GUARD_OUT / KS_GUARD_IN) with:
+ *   - `-m owner --uid-owner <UID>` for exact per-app matching
+ *   - Masked CONNMARK on unused upper bits `0x7ff00000` (zero collision with Android netd `0x000fffff`
+ *     or wakeupctrl `0x80000000`) so inbound download flows map cleanly back to the owning app
+ *   - `-m hashlimit --hashlimit-above <K>kb/s --hashlimit-burst <K>kb` for smooth kernel download pacing
+ *   - Clean atomic teardown removing all hooks and chains on Stop
  */
 object GuardSession {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val applyMutex = Mutex()
 
     @Volatile
     private var initialized = false
     private lateinit var appCtx: Context
     private lateinit var prefs: SharedPreferences
     private lateinit var uidResolver: AppUidResolver
-    private lateinit var guardBinPath: String
 
     private val _rules = MutableStateFlow<List<AppGuardRule>>(emptyList())
     val rules: StateFlow<List<AppGuardRule>> = _rules.asStateFlow()
@@ -49,13 +54,19 @@ object GuardSession {
     private val _liveStats = MutableStateFlow<Map<Int, AppGuardLiveStat>>(emptyMap())
     val liveStats: StateFlow<Map<Int, AppGuardLiveStat>> = _liveStats.asStateFlow()
 
-    private var guardProc: Process? = null
-    private var guardWriter: BufferedWriter? = null
-    private var readerJob: Job? = null
+    // Cumulative counters persisted across chain reloads when foreground app switches
+    private val basePassed = HashMap<Int, Long>()
+    private val baseDroppedBg = HashMap<Int, Long>()
+    private val baseThrottled = HashMap<Int, Long>()
+    private val lastSnapPassed = HashMap<Int, Long>()
+
     private var fgWatcherProc: Process? = null
     private var fgWatcherJob: Job? = null
+    private var statsJob: Job? = null
 
     private val pkgRegex = Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""")
+    private val markHexRegex = Regex("""0x([0-9a-fA-F]+)/0x7ff00000""")
+    private val uidOwnerRegex = Regex("""owner UID match (\d+)""")
 
     fun ensureInit(context: Context) {
         if (initialized) return
@@ -64,7 +75,6 @@ object GuardSession {
             appCtx = context.applicationContext
             prefs = appCtx.getSharedPreferences("kernelsight_guard_prefs", Context.MODE_PRIVATE)
             uidResolver = AppUidResolver(appCtx)
-            guardBinPath = File(appCtx.applicationInfo.nativeLibraryDir, "librmx_ebpf_guard.so").absolutePath
             _rules.value = loadRulesFromPrefs()
             initialized = true
         }
@@ -76,7 +86,7 @@ object GuardSession {
         _rules.value = updated.sortedBy { it.label.lowercase() }
         saveRulesToPrefs(_rules.value)
         if (_status.value.active) {
-            sendCommand("RULE ${rule.uid} ${rule.toKernelFlags()} ${rule.toRateBytesPerSec()}")
+            scope.launch { applyRulesToKernel(_status.value.foregroundUid) }
         }
     }
 
@@ -84,168 +94,283 @@ object GuardSession {
         ensureInit(context)
         _rules.value = _rules.value.filterNot { it.uid == uid }
         saveRulesToPrefs(_rules.value)
-        if (_status.value.active) {
-            sendCommand("DEL $uid")
-        }
         _liveStats.update { it - uid }
+        if (_status.value.active) {
+            scope.launch { applyRulesToKernel(_status.value.foregroundUid) }
+        }
     }
 
     fun startGuard(context: Context) {
         ensureInit(context)
         if (_status.value.active) return
 
-        val bin = File(guardBinPath)
-        if (!bin.exists()) {
-            _status.value = GuardRuntimeStatus(error = "Guard eBPF binary missing: $guardBinPath")
-            return
-        }
-
         _status.value = GuardRuntimeStatus(active = true, ready = false)
 
-        readerJob = scope.launch {
-            try {
-                val proc = ProcessBuilder("su", "-c", "exec \"$guardBinPath\" --cgroup /sys/fs/cgroup").start()
-                guardProc = proc
-                guardWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
-
-                val errBuf = StringBuilder()
-                val errThread = Thread {
-                    try {
-                        BufferedReader(InputStreamReader(proc.errorStream)).use { br ->
-                            var line: String? = null
-                            while (br.readLine().also { line = it } != null) {
-                                if (errBuf.length < 2000) errBuf.append(line).append('\n')
-                            }
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-                errThread.start()
-
-                BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
-                    var line: String? = null
-                    while (isActive && br.readLine().also { line = it } != null) {
-                        val trimmed = line?.trim().orEmpty()
-                        if (!trimmed.startsWith("{")) continue
-                        try {
-                            val obj = JSONObject(trimmed)
-                            if (obj.has("status")) {
-                                val st = obj.optString("status")
-                                if (st == "ready") {
-                                    _status.update {
-                                        it.copy(
-                                            active = true,
-                                            ready = true,
-                                            daemonPid = obj.optInt("pid", -1),
-                                            error = null
-                                        )
-                                    }
-                                    pushAllRulesToKernel()
-                                    startForegroundWatcher()
-                                } else if (st == "stopped") {
-                                    _status.update { it.copy(active = false, ready = false, daemonPid = -1) }
-                                }
-                            } else if (obj.optString("type") == "stats") {
-                                val arr = obj.optJSONArray("apps") ?: continue
-                                val nextMap = HashMap<Int, AppGuardLiveStat>(arr.length())
-                                for (i in 0 until arr.length()) {
-                                    val item = arr.optJSONObject(i) ?: continue
-                                    val uid = item.optInt("uid", 0)
-                                    nextMap[uid] = AppGuardLiveStat(
-                                        uid = uid,
-                                        liveBps = item.optLong("bps", 0L),
-                                        passedBytes = item.optLong("passed", 0L),
-                                        bgDroppedBytes = item.optLong("bg_dropped", 0L),
-                                        throttledBytes = item.optLong("throttled", 0L),
-                                        bgDroppedPkts = item.optLong("bg_pkts", 0L),
-                                        throttledPkts = item.optLong("thr_pkts", 0L)
-                                    )
-                                }
-                                _liveStats.value = nextMap
-                            }
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-
-                val code = proc.waitFor()
-                errThread.join(400)
-                val errMsg = errBuf.toString().trim()
-                stopForegroundWatcher()
-                _status.update {
-                    it.copy(
-                        active = false,
-                        ready = false,
-                        daemonPid = -1,
-                        error = if (code != 0 && errMsg.isNotEmpty()) errMsg else it.error
-                    )
-                }
-            } catch (e: Exception) {
-                stopForegroundWatcher()
-                _status.update {
-                    it.copy(active = false, ready = false, daemonPid = -1, error = e.message ?: "Guard failed")
-                }
-            } finally {
-                guardWriter = null
-                guardProc = null
+        scope.launch {
+            val initRes = RootShell.execRoot(buildInitChainsScript(), timeoutSec = 6L)
+            if (initRes.exitCode != 0) {
+                _status.value = GuardRuntimeStatus(
+                    active = false,
+                    ready = false,
+                    error = initRes.stderr.ifBlank { "iptables/ip6tables init failed (check Root)" }
+                )
+                return@launch
             }
+
+            // Detect current foreground app immediately
+            val initialFg = detectForegroundUidOnce()
+            val fgLabel = if (initialFg > 0) uidResolver.resolve(initialFg).label else ""
+            _status.update {
+                it.copy(
+                    active = true,
+                    ready = true,
+                    foregroundUid = initialFg,
+                    foregroundAppLabel = fgLabel,
+                    error = null
+                )
+            }
+
+            applyRulesToKernel(initialFg)
+            startForegroundWatcher(initialFg)
+            startStatsLoop()
         }
     }
 
     fun stopGuard() {
-        val pid = _status.value.daemonPid
         stopForegroundWatcher()
-        sendCommand("QUIT")
-        try { guardWriter?.close() } catch (_: Exception) {}
-        guardWriter = null
-        readerJob?.cancel()
-        readerJob = null
+        statsJob?.cancel()
+        statsJob = null
 
         scope.launch {
-            if (pid > 0) {
-                RootShell.execRoot("kill -TERM $pid 2>/dev/null || true", timeoutSec = 2L)
+            applyMutex.withLock {
+                RootShell.execRoot(buildTeardownScript(), timeoutSec = 6L)
             }
-            try { guardProc?.destroy() } catch (_: Exception) {}
-            guardProc = null
-            _status.update { it.copy(active = false, ready = false, daemonPid = -1, foregroundUid = 0, foregroundAppLabel = "") }
+            basePassed.clear()
+            baseDroppedBg.clear()
+            baseThrottled.clear()
+            lastSnapPassed.clear()
+            _liveStats.value = emptyMap()
+            _status.value = GuardRuntimeStatus(active = false, ready = false)
         }
     }
 
-    private fun pushAllRulesToKernel() {
-        sendCommand("SELF ${AndroidProcess.myUid()}")
-        sendCommand("ENABLE 1")
-        for (rule in _rules.value) {
-            sendCommand("RULE ${rule.uid} ${rule.toKernelFlags()} ${rule.toRateBytesPerSec()}")
+    private fun slotMarkHex(slotIndex: Int): String {
+        val shifted = ((slotIndex and 0x7FF) shl 20)
+        return "0x${shifted.toString(16)}/0x7ff00000"
+    }
+
+    private fun buildInitChainsScript(): String = """
+        set -e
+        for ipt in iptables ip6tables; do
+          ${'$'}ipt -w -N KS_GUARD_OUT 2>/dev/null || true
+          ${'$'}ipt -w -N KS_GUARD_IN 2>/dev/null || true
+          ${'$'}ipt -w -C OUTPUT -j KS_GUARD_OUT 2>/dev/null || ${'$'}ipt -w -I OUTPUT 1 -j KS_GUARD_OUT
+          ${'$'}ipt -w -C INPUT -j KS_GUARD_IN 2>/dev/null || ${'$'}ipt -w -I INPUT 1 -j KS_GUARD_IN
+        done
+    """.trimIndent()
+
+    private fun buildTeardownScript(): String = """
+        for ipt in iptables ip6tables; do
+          while ${'$'}ipt -w -D OUTPUT -j KS_GUARD_OUT 2>/dev/null; do :; done
+          while ${'$'}ipt -w -D INPUT -j KS_GUARD_IN 2>/dev/null; do :; done
+          ${'$'}ipt -w -F KS_GUARD_OUT 2>/dev/null || true
+          ${'$'}ipt -w -F KS_GUARD_IN 2>/dev/null || true
+          ${'$'}ipt -w -X KS_GUARD_OUT 2>/dev/null || true
+          ${'$'}ipt -w -X KS_GUARD_IN 2>/dev/null || true
+        done
+    """.trimIndent()
+
+    private suspend fun applyRulesToKernel(fgUid: Int) = applyMutex.withLock {
+        if (!_status.value.active) return@withLock
+        val currentRules = _rules.value
+
+        // Preserve counters before flushing chains
+        snapshotCountersIntoBase(currentRules)
+
+        val sb = StringBuilder()
+        sb.appendLine("for ipt in iptables ip6tables; do")
+        sb.appendLine("  \$ipt -w -F KS_GUARD_OUT 2>/dev/null || true")
+        sb.appendLine("  \$ipt -w -F KS_GUARD_IN 2>/dev/null || true")
+        sb.appendLine("done")
+
+        currentRules.forEachIndexed { idx, r ->
+            val slot = idx + 1
+            val mark = slotMarkHex(slot)
+            val inFg = (fgUid > 0 && r.uid == fgUid)
+            val blocked = r.blockAlways || (!inFg && r.blockBackground)
+            val rateKb = r.fgLimitKbps.coerceIn(128, 16384)
+
+            for (ipt in listOf("iptables", "ip6tables")) {
+                val hlName = if (ipt == "iptables") "ks4_${r.uid}" else "ks6_${r.uid}"
+                if (blocked) {
+                    // Drop outbound + any active inbound connections marked for this app
+                    sb.appendLine("$ipt -w -A KS_GUARD_OUT -m owner --uid-owner ${r.uid} -j DROP")
+                    sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j DROP")
+                } else {
+                    // Tag outbound flows on upper unused CONNMARK bits (0x7ff00000)
+                    sb.appendLine("$ipt -w -A KS_GUARD_OUT -m owner --uid-owner ${r.uid} -j CONNMARK --set-xmark $mark")
+                    if (inFg && r.limitForeground && r.fgLimitKbps > 0) {
+                        // Throttle excess download above configured cap; RETURN counts passed download bytes
+                        sb.appendLine(
+                            "$ipt -w -A KS_GUARD_IN -m connmark --mark $mark " +
+                                "-m hashlimit --hashlimit-name $hlName " +
+                                "--hashlimit-above ${rateKb}kb/s --hashlimit-burst ${rateKb}kb " +
+                                "--hashlimit-mode dstip -j DROP"
+                        )
+                        sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
+                    } else {
+                        sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
+                    }
+                }
+            }
+        }
+
+        val res = RootShell.execRoot(sb.toString(), timeoutSec = 6L)
+        if (res.exitCode != 0 && res.stderr.isNotBlank()) {
+            _status.update { it.copy(error = res.stderr.lines().firstOrNull()) }
+        } else {
+            _status.update { it.copy(error = null) }
         }
     }
 
-    /**
-     * Single persistent root shell polling `topResumedActivity` every 800ms (no fork spam per tick).
-     */
-    private fun startForegroundWatcher() {
+    private suspend fun snapshotCountersIntoBase(currentRules: List<AppGuardRule>) {
+        val snap = readKernelCounters(currentRules)
+        for ((uid, st) in snap) {
+            basePassed[uid] = (basePassed[uid] ?: 0L) + st.passedBytes
+            baseDroppedBg[uid] = (baseDroppedBg[uid] ?: 0L) + st.bgDroppedBytes
+            baseThrottled[uid] = (baseThrottled[uid] ?: 0L) + st.throttledBytes
+        }
+    }
+
+    private fun startStatsLoop() {
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            while (isActive && _status.value.active) {
+                delay(1500L)
+                val currentRules = _rules.value
+                if (currentRules.isEmpty()) continue
+                val cur = applyMutex.withLock { readKernelCounters(currentRules) }
+                val merged = HashMap<Int, AppGuardLiveStat>(currentRules.size)
+                for (r in currentRules) {
+                    val c = cur[r.uid] ?: AppGuardLiveStat(r.uid)
+                    val totalPassed = (basePassed[r.uid] ?: 0L) + c.passedBytes
+                    val totalBg = (baseDroppedBg[r.uid] ?: 0L) + c.bgDroppedBytes
+                    val totalThr = (baseThrottled[r.uid] ?: 0L) + c.throttledBytes
+                    val prevP = lastSnapPassed[r.uid] ?: totalPassed
+                    val deltaBps = ((totalPassed - prevP).coerceAtLeast(0L) * 1000L) / 1500L
+                    lastSnapPassed[r.uid] = totalPassed
+                    merged[r.uid] = AppGuardLiveStat(
+                        uid = r.uid,
+                        liveBps = deltaBps,
+                        passedBytes = totalPassed,
+                        bgDroppedBytes = totalBg,
+                        throttledBytes = totalThr
+                    )
+                }
+                _liveStats.value = merged
+            }
+        }
+    }
+
+    private suspend fun readKernelCounters(currentRules: List<AppGuardRule>): Map<Int, AppGuardLiveStat> {
+        if (currentRules.isEmpty()) return emptyMap()
+        val slotToUid = HashMap<Int, Int>(currentRules.size)
+        currentRules.forEachIndexed { idx, r -> slotToUid[idx + 1] = r.uid }
+
+        val res = RootShell.execRoot(
+            """
+            echo "@@IN4"; iptables -w -nvxL KS_GUARD_IN 2>/dev/null
+            echo "@@IN6"; ip6tables -w -nvxL KS_GUARD_IN 2>/dev/null
+            echo "@@OUT4"; iptables -w -nvxL KS_GUARD_OUT 2>/dev/null
+            echo "@@OUT6"; ip6tables -w -nvxL KS_GUARD_OUT 2>/dev/null
+            """.trimIndent(),
+            timeoutSec = 4L
+        )
+        if (res.exitCode != 0) return emptyMap()
+
+        val accPassed = HashMap<Int, Long>()
+        val accBgDrop = HashMap<Int, Long>()
+        val accThrottle = HashMap<Int, Long>()
+
+        var isOut = false
+        for (rawLine in res.stdout.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.startsWith("@@OUT")) { isOut = true; continue }
+            if (line.startsWith("@@IN")) { isOut = false; continue }
+            if (line.isEmpty() || line.startsWith("Chain") || line.startsWith("pkts")) continue
+
+            val parts = line.split(Regex("\\s+"), limit = 4)
+            if (parts.size < 4) continue
+            val bytes = parts[1].toLongOrNull() ?: continue
+            val target = parts[2]
+            val rest = parts[3]
+
+            if (isOut) {
+                if (target == "DROP") {
+                    val uid = uidOwnerRegex.find(rest)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                    accBgDrop[uid] = (accBgDrop[uid] ?: 0L) + bytes
+                }
+            } else {
+                val markHex = markHexRegex.find(rest)?.groupValues?.get(1) ?: continue
+                val markInt = markHex.toLongOrNull(16) ?: continue
+                val slot = ((markInt ushr 20) and 0x7FFL).toInt()
+                val uid = slotToUid[slot] ?: continue
+                if (target == "DROP") {
+                    if (rest.contains("limit:")) {
+                        accThrottle[uid] = (accThrottle[uid] ?: 0L) + bytes
+                    } else {
+                        accBgDrop[uid] = (accBgDrop[uid] ?: 0L) + bytes
+                    }
+                } else if (target == "RETURN") {
+                    accPassed[uid] = (accPassed[uid] ?: 0L) + bytes
+                }
+            }
+        }
+
+        val out = HashMap<Int, AppGuardLiveStat>()
+        for (r in currentRules) {
+            out[r.uid] = AppGuardLiveStat(
+                uid = r.uid,
+                passedBytes = accPassed[r.uid] ?: 0L,
+                bgDroppedBytes = accBgDrop[r.uid] ?: 0L,
+                throttledBytes = accThrottle[r.uid] ?: 0L
+            )
+        }
+        return out
+    }
+
+    private suspend fun detectForegroundUidOnce(): Int {
+        val res = RootShell.execRoot(
+            "dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'",
+            timeoutSec = 3L
+        )
+        val pkg = pkgRegex.find(res.stdout)?.groupValues?.get(1) ?: return 0
+        return resolvePackageUid(pkg).coerceAtLeast(0)
+    }
+
+    private fun startForegroundWatcher(initialUid: Int) {
         stopForegroundWatcher()
         fgWatcherJob = scope.launch {
             val watchCmd = """
                 while true; do
                   dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'
-                  sleep 0.8
+                  sleep 0.9
                 done
             """.trimIndent()
             try {
                 val proc = ProcessBuilder("su", "-c", watchCmd).start()
                 fgWatcherProc = proc
-                var lastUid = -1
+                var lastUid = initialUid
                 BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                     var line: String? = null
                     while (isActive && br.readLine().also { line = it } != null) {
-                        val match = pkgRegex.find(line.orEmpty()) ?: continue
-                        val pkg = match.groupValues[1]
+                        val pkg = pkgRegex.find(line.orEmpty())?.groupValues?.get(1) ?: continue
                         val uid = resolvePackageUid(pkg)
                         if (uid > 0 && uid != lastUid) {
                             lastUid = uid
-                            sendCommand("FG $uid")
                             val label = uidResolver.resolve(uid).label
                             _status.update { it.copy(foregroundUid = uid, foregroundAppLabel = label) }
+                            applyRulesToKernel(uid)
                         }
                     }
                 }
@@ -269,17 +394,6 @@ object GuardSession {
             appCtx.packageManager.getPackageUid(pkg, 0)
         } catch (_: Exception) {
             -1
-        }
-    }
-
-    @Synchronized
-    private fun sendCommand(cmd: String) {
-        val w = guardWriter ?: return
-        try {
-            w.write(cmd)
-            w.newLine()
-            w.flush()
-        } catch (_: Exception) {
         }
     }
 
