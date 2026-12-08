@@ -6,9 +6,12 @@ import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.husoelrey.kernelsight.data.AppGuardLiveStat
+import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.AppUidResolver
 import dev.husoelrey.kernelsight.data.EbpfEvent
 import dev.husoelrey.kernelsight.data.EbpfStatus
+import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.InstalledApp
 import dev.husoelrey.kernelsight.data.InstalledAppsRepo
 import dev.husoelrey.kernelsight.data.LogExporter
@@ -16,6 +19,8 @@ import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.TelemetryCollector
 import dev.husoelrey.kernelsight.data.TelemetrySnapshot
 import dev.husoelrey.kernelsight.service.CountrySummary
+import dev.husoelrey.kernelsight.service.GuardService
+import dev.husoelrey.kernelsight.service.GuardSession
 import dev.husoelrey.kernelsight.service.MonitorService
 import dev.husoelrey.kernelsight.service.MonitorSession
 import dev.husoelrey.kernelsight.service.ServerSummary
@@ -41,6 +46,7 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         MonitorSession.ensureInit(app)
+        GuardSession.ensureInit(app)
     }
 
     private val _language = MutableStateFlow(
@@ -81,6 +87,11 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
     val events: StateFlow<List<EbpfEvent>> = MonitorSession.events
     val servers: StateFlow<List<ServerSummary>> = MonitorSession.servers
     val countries: StateFlow<List<CountrySummary>> = MonitorSession.countries
+
+    // NetGuard (background blocker + foreground speed limiter)
+    val guardRules: StateFlow<List<AppGuardRule>> = GuardSession.rules
+    val guardStatus: StateFlow<GuardRuntimeStatus> = GuardSession.status
+    val guardStats: StateFlow<Map<Int, AppGuardLiveStat>> = GuardSession.liveStats
 
     // Calm telemetry (refreshes slowly only when Device tab is active or refreshed manually)
     private val _telemetry = MutableStateFlow(TelemetrySnapshot())
@@ -208,5 +219,26 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissExportBanner() {
         _exportBanner.value = null
+    }
+
+    fun toggleGuardProtection(enable: Boolean) {
+        val ctx = getApplication<Application>()
+        if (enable) {
+            GuardService.start(ctx)
+        } else {
+            GuardService.stop(ctx)
+        }
+    }
+
+    fun saveGuardRule(rule: AppGuardRule, autoEnableIfRoot: Boolean = true) {
+        val ctx = getApplication<Application>()
+        GuardSession.upsertRule(ctx, rule)
+        if (autoEnableIfRoot && _rootInfo.value.granted && !GuardSession.status.value.active) {
+            GuardService.start(ctx)
+        }
+    }
+
+    fun removeGuardRule(uid: Int) {
+        GuardSession.removeRule(getApplication(), uid)
     }
 }

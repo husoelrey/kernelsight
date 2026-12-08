@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.EbpfEvent
 import dev.husoelrey.kernelsight.data.EbpfEventType
 import dev.husoelrey.kernelsight.data.EbpfStatus
@@ -114,13 +115,19 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
     val systemBpfPins by vm.systemBpfPins.collectAsStateWithLifecycle()
 
+    val guardRules by vm.guardRules.collectAsStateWithLifecycle()
+    val guardStatus by vm.guardStatus.collectAsStateWithLifecycle()
+    val guardStats by vm.guardStats.collectAsStateWithLifecycle()
+    val guardRulesByUid = remember(guardRules) { guardRules.associateBy { it.uid } }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var langMenuOpen by remember { mutableStateOf(false) }
     var pendingAppDialog by remember { mutableStateOf<InstalledApp?>(null) }
+    var pendingGuardDialog by remember { mutableStateOf<Pair<InstalledApp?, AppGuardRule?>?>(null) }
     var showWholeDeviceDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedTab) {
-        vm.setDeviceTabVisible(selectedTab == 2)
+        vm.setDeviceTabVisible(selectedTab == 3)
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -138,7 +145,14 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         vm.startInspecting(app, includeFiles, launchTarget)
-        selectedTab = 1
+        selectedTab = 2
+    }
+
+    fun toggleGuardWithPermission(enable: Boolean) {
+        if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        vm.toggleGuardProtection(enable)
     }
 
     Scaffold(
@@ -169,13 +183,22 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     }
                 },
                 actions = {
+                    if (guardStatus.active) {
+                        StatusPill(
+                            text = s.guardBadge,
+                            color = AccentCyan,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .clickable { selectedTab = 1 }
+                        )
+                    }
                     if (ebpfStatus.running) {
                         StatusPill(
                             text = s.liveBadge,
                             color = AccentEmerald,
                             modifier = Modifier
-                                .padding(end = 8.dp)
-                                .clickable { selectedTab = 1 }
+                                .padding(end = 6.dp)
+                                .clickable { selectedTab = 2 }
                         )
                     }
                     Box(modifier = Modifier.padding(end = 10.dp)) {
@@ -233,8 +256,9 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
             NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
                 val tabs = listOf(
                     Triple(0, s.tabApps, "APP"),
-                    Triple(1, s.tabInspector, "NET"),
-                    Triple(2, s.tabDevice, "SYS")
+                    Triple(1, s.tabGuard, "GRD"),
+                    Triple(2, s.tabInspector, "NET"),
+                    Triple(3, s.tabDevice, "SYS")
                 )
                 tabs.forEach { (idx, label, code) ->
                     NavigationBarItem(
@@ -243,7 +267,7 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                         icon = {
                             Text(code, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         },
-                        label = { Text(label, fontSize = 11.sp) },
+                        label = { Text(label, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = BgDark,
                             selectedTextColor = AccentEmerald,
@@ -268,6 +292,7 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     ebpfStatus = ebpfStatus,
                     activeTarget = targetSession,
                     apps = visibleApps,
+                    guardRulesByUid = guardRulesByUid,
                     loading = appsLoading,
                     search = appSearch,
                     showSystem = showSystemApps,
@@ -275,11 +300,23 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     onSearchChange = vm::setAppSearch,
                     onToggleSystem = vm::setShowSystemApps,
                     onCheckRoot = vm::refreshRoot,
-                    onOpenInspector = { selectedTab = 1 },
+                    onOpenInspector = { selectedTab = 2 },
                     onAppSelected = { pendingAppDialog = it },
                     onWholeDeviceClicked = { showWholeDeviceDialog = true }
                 )
-                1 -> InspectorTab(
+                1 -> GuardTab(
+                    s = s,
+                    rootInfo = rootInfo,
+                    status = guardStatus,
+                    rules = guardRules,
+                    liveStats = guardStats,
+                    iconProvider = vm::getAppIcon,
+                    onToggleGuard = ::toggleGuardWithPermission,
+                    onAddRuleClicked = { selectedTab = 0 },
+                    onEditRule = { rule -> pendingGuardDialog = Pair(null, rule) },
+                    onCheckRoot = vm::refreshRoot
+                )
+                2 -> InspectorTab(
                     s = s,
                     target = targetSession,
                     status = ebpfStatus,
@@ -296,7 +333,7 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     onClear = vm::clearSession,
                     onDismissBanner = vm::dismissExportBanner
                 )
-                2 -> DeviceHealthTab(
+                3 -> DeviceHealthTab(
                     s = s,
                     rootInfo = rootInfo,
                     snapshot = telemetry,
@@ -308,7 +345,7 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
         }
     }
 
-    // Launch & Listen Dialog for a chosen App
+    // Launch & Listen / Guard Dialog for a chosen App
     pendingAppDialog?.let { app ->
         StartListenDialog(
             s = s,
@@ -317,7 +354,12 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
             icon = vm.getAppIcon(app.packageName),
             canLaunch = app.hasLauncher,
             rootGranted = rootInfo.granted,
+            showGuardOption = true,
             onDismiss = { pendingAppDialog = null },
+            onConfigureGuard = {
+                pendingAppDialog = null
+                pendingGuardDialog = Pair(app, guardRulesByUid[app.uid])
+            },
             onListenAndOpen = { includeFiles ->
                 pendingAppDialog = null
                 startWithPermission(app, includeFiles, launchTarget = true)
@@ -329,6 +371,36 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
         )
     }
 
+    // NetGuard Rule Config Dialog
+    pendingGuardDialog?.let { (app, existingRule) ->
+        val lbl = app?.label ?: existingRule?.label ?: ""
+        val pkg = app?.packageName ?: existingRule?.packageName ?: ""
+        val uid = app?.uid ?: existingRule?.uid ?: -1
+        if (uid > 0) {
+            GuardRuleDialog(
+                s = s,
+                appLabel = lbl,
+                packageName = pkg,
+                uid = uid,
+                icon = vm.getAppIcon(pkg),
+                existingRule = existingRule,
+                onDismiss = { pendingGuardDialog = null },
+                onSave = { rule ->
+                    pendingGuardDialog = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    vm.saveGuardRule(rule, autoEnableIfRoot = true)
+                    selectedTab = 1
+                },
+                onRemove = { remUid ->
+                    pendingGuardDialog = null
+                    vm.removeGuardRule(remUid)
+                }
+            )
+        }
+    }
+
     // Whole Device dialog
     if (showWholeDeviceDialog) {
         StartListenDialog(
@@ -338,7 +410,9 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
             icon = null,
             canLaunch = false,
             rootGranted = rootInfo.granted,
+            showGuardOption = false,
             onDismiss = { showWholeDeviceDialog = false },
+            onConfigureGuard = {},
             onListenAndOpen = {},
             onListenOnly = { includeFiles ->
                 showWholeDeviceDialog = false
@@ -357,6 +431,7 @@ private fun AppsHomeTab(
     ebpfStatus: EbpfStatus,
     activeTarget: TargetSession,
     apps: List<InstalledApp>,
+    guardRulesByUid: Map<Int, AppGuardRule>,
     loading: Boolean,
     search: String,
     showSystem: Boolean,
@@ -496,11 +571,12 @@ private fun AppsHomeTab(
         } else {
             items(apps, key = { it.packageName }) { app ->
                 val icon = remember(app.packageName) { iconProvider(app.packageName) }
+                val rule = guardRulesByUid[app.uid]
                 Surface(
                     onClick = { onAppSelected(app) },
                     color = SurfaceDark,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, BorderSubtle),
+                    border = BorderStroke(1.dp, if (rule != null) AccentCyan.copy(alpha = 0.45f) else BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -518,14 +594,26 @@ private fun AppsHomeTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = app.packageName,
-                                fontFamily = MonoFont,
-                                fontSize = 11.sp,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (rule != null) {
+                                Spacer(Modifier.height(3.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    if (rule.blockAlways) {
+                                        GuardBadge(s.guardBadgeAlwaysBlocked, AccentRose)
+                                    } else {
+                                        if (rule.blockBackground) GuardBadge(s.guardBadgeBgBlocked, AccentAmber)
+                                        if (rule.limitForeground) GuardBadge("≤ ${formatSpeedKbps(rule.fgLimitKbps)}", AccentCyan)
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = app.packageName,
+                                    fontFamily = MonoFont,
+                                    fontSize = 11.sp,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Text("›", fontSize = 20.sp, color = TextSecondary)
                     }
@@ -543,7 +631,9 @@ private fun StartListenDialog(
     icon: ImageBitmap?,
     canLaunch: Boolean,
     rootGranted: Boolean,
+    showGuardOption: Boolean,
     onDismiss: () -> Unit,
+    onConfigureGuard: () -> Unit,
     onListenAndOpen: (Boolean) -> Unit,
     onListenOnly: (Boolean) -> Unit
 ) {
@@ -569,6 +659,18 @@ private fun StartListenDialog(
                 if (!rootGranted) {
                     Text(s.rootBannerBody, fontSize = 12.sp, color = AccentAmber)
                 }
+
+                if (showGuardOption) {
+                    Button(
+                        onClick = onConfigureGuard,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BgDark)
+                    ) {
+                        Text("🛡️  ${s.guardConfigureAction}", fontWeight = FontWeight.Bold)
+                    }
+                    HorizontalDivider(color = BorderSubtle)
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -599,9 +701,9 @@ private fun StartListenDialog(
                     onClick = { onListenOnly(includeFiles) },
                     enabled = rootGranted,
                     modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.55f))
                 ) {
-                    Text(s.listenBackgroundBtn, color = AccentCyan, fontWeight = FontWeight.SemiBold)
+                    Text(s.listenBackgroundBtn, color = AccentEmerald, fontWeight = FontWeight.SemiBold)
                 }
             }
         },

@@ -1,0 +1,586 @@
+package dev.husoelrey.kernelsight.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.husoelrey.kernelsight.data.AppGuardLiveStat
+import dev.husoelrey.kernelsight.data.AppGuardRule
+import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
+import dev.husoelrey.kernelsight.data.RootInfo
+import dev.husoelrey.kernelsight.ui.theme.AccentAmber
+import dev.husoelrey.kernelsight.ui.theme.AccentCyan
+import dev.husoelrey.kernelsight.ui.theme.AccentEmerald
+import dev.husoelrey.kernelsight.ui.theme.AccentRose
+import dev.husoelrey.kernelsight.ui.theme.AccentViolet
+import dev.husoelrey.kernelsight.ui.theme.BgDark
+import dev.husoelrey.kernelsight.ui.theme.BorderSubtle
+import dev.husoelrey.kernelsight.ui.theme.MonoFont
+import dev.husoelrey.kernelsight.ui.theme.SurfaceDark
+import dev.husoelrey.kernelsight.ui.theme.SurfaceElevated
+import dev.husoelrey.kernelsight.ui.theme.TextPrimary
+import dev.husoelrey.kernelsight.ui.theme.TextSecondary
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+fun GuardTab(
+    s: AppStrings,
+    rootInfo: RootInfo,
+    status: GuardRuntimeStatus,
+    rules: List<AppGuardRule>,
+    liveStats: Map<Int, AppGuardLiveStat>,
+    iconProvider: (String) -> ImageBitmap?,
+    onToggleGuard: (Boolean) -> Unit,
+    onAddRuleClicked: () -> Unit,
+    onEditRule: (AppGuardRule) -> Unit,
+    onCheckRoot: () -> Unit
+) {
+    val totalSavedBytes = liveStats.values.sumOf { it.bgDroppedBytes + it.throttledBytes }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column {
+                Text(s.guardTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Spacer(Modifier.height(2.dp))
+                Text(s.guardSubtitle, fontSize = 13.sp, color = TextSecondary)
+            }
+        }
+
+        // Master Protection Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                border = BorderStroke(1.dp, if (status.active) AccentEmerald.copy(alpha = 0.55f) else BorderSubtle),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (status.active) s.guardActiveLabel else s.guardOffLabel,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (status.active) AccentEmerald else TextPrimary
+                            )
+                            if (status.active && status.foregroundAppLabel.isNotBlank()) {
+                                Text(
+                                    text = s.guardScreenAppFmt(status.foregroundAppLabel),
+                                    fontSize = 12.sp,
+                                    color = AccentCyan
+                                )
+                            } else if (!rootInfo.granted) {
+                                Text(s.rootBannerBody, fontSize = 11.sp, color = AccentAmber)
+                            }
+                        }
+                        if (rootInfo.granted) {
+                            Switch(
+                                checked = status.active,
+                                onCheckedChange = { onToggleGuard(it) }
+                            )
+                        } else {
+                            Button(
+                                onClick = onCheckRoot,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(s.checkRootBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (status.error != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = AccentRose)
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GuardSummaryTile(
+                            value = rules.size.toString(),
+                            label = s.guardProtectedApps,
+                            color = AccentCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GuardSummaryTile(
+                            value = formatDataSize(totalSavedBytes),
+                            label = s.guardSavedData,
+                            color = AccentEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (rules.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("🛡️", fontSize = 34.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(s.guardEmptyTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Spacer(Modifier.height(6.dp))
+                        Text(s.guardEmptyBody, fontSize = 12.sp, color = TextSecondary)
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onAddRuleClicked,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                        ) {
+                            Text("+ ${s.guardAddRuleBtn}", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        } else {
+            items(rules, key = { it.uid }) { rule ->
+                val icon = remember(rule.packageName) { iconProvider(rule.packageName) }
+                val stat = liveStats[rule.uid]
+                val isFg = status.active && status.foregroundUid == rule.uid
+                GuardRuleCard(
+                    s = s,
+                    rule = rule,
+                    icon = icon,
+                    stat = stat,
+                    isInForeground = isFg,
+                    guardActive = status.active,
+                    onClick = { onEditRule(rule) }
+                )
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = onAddRuleClicked,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.55f))
+                ) {
+                    Text("+ ${s.guardAddRuleBtn}", color = AccentEmerald, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuardRuleCard(
+    s: AppStrings,
+    rule: AppGuardRule,
+    icon: ImageBitmap?,
+    stat: AppGuardLiveStat?,
+    isInForeground: Boolean,
+    guardActive: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        border = BorderStroke(1.dp, if (isInForeground) AccentCyan.copy(alpha = 0.6f) else BorderSubtle),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GuardIcon(icon = icon, fallback = rule.label.take(1).uppercase())
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = rule.label,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (rule.blockAlways) {
+                            GuardBadge(s.guardBadgeAlwaysBlocked, AccentRose)
+                        } else {
+                            if (rule.blockBackground) {
+                                GuardBadge(s.guardBadgeBgBlocked, AccentAmber)
+                            }
+                            if (rule.limitForeground && rule.fgLimitKbps > 0) {
+                                GuardBadge("≤ ${formatSpeedKbps(rule.fgLimitKbps)}", AccentCyan)
+                            }
+                        }
+                    }
+                }
+                if (guardActive && stat != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        val liveKb = stat.liveBps / 1024L
+                        if (liveKb > 0) {
+                            Text(
+                                text = formatSpeedKbps(liveKb.toInt()),
+                                fontFamily = MonoFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = AccentEmerald
+                            )
+                        } else if (!isInForeground && (rule.blockBackground || rule.blockAlways)) {
+                            Text(
+                                text = "BLOCKED",
+                                fontFamily = MonoFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = AccentAmber
+                            )
+                        }
+                        val saved = stat.bgDroppedBytes + stat.throttledBytes
+                        if (saved > 0) {
+                            Text(
+                                text = "−${formatDataSize(saved)}",
+                                fontFamily = MonoFont,
+                                fontSize = 10.sp,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (guardActive && isInForeground && rule.limitForeground && rule.fgLimitKbps > 0 && stat != null) {
+                val capBps = (rule.fgLimitKbps * 1024L).coerceAtLeast(1L)
+                val ratio = (stat.liveBps.toFloat() / capBps).coerceIn(0f, 1f)
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { ratio },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = if (ratio > 0.85f) AccentAmber else AccentEmerald,
+                    trackColor = BgDark
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun GuardRuleDialog(
+    s: AppStrings,
+    appLabel: String,
+    packageName: String,
+    uid: Int,
+    icon: ImageBitmap?,
+    existingRule: AppGuardRule?,
+    onDismiss: () -> Unit,
+    onSave: (AppGuardRule) -> Unit,
+    onRemove: ((Int) -> Unit)? = null
+) {
+    var blockBg by remember(existingRule) { mutableStateOf(existingRule?.blockBackground ?: true) }
+    var blockAlways by remember(existingRule) { mutableStateOf(existingRule?.blockAlways ?: false) }
+    var limitFg by remember(existingRule) { mutableStateOf(existingRule?.limitForeground ?: true) }
+    var speedKbps by remember(existingRule) { mutableFloatStateOf((existingRule?.fgLimitKbps ?: 1024).toFloat()) }
+
+    val presets = listOf(256, 512, 1024, 2048, 5120)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GuardIcon(icon = icon, fallback = appLabel.take(1).uppercase())
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(appLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(packageName, fontFamily = MonoFont, fontSize = 10.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 1. Block Background Internet
+                ToggleRowCard(
+                    title = s.guardBlockBgTitle,
+                    hint = s.guardBlockBgHint,
+                    checked = blockBg || blockAlways,
+                    enabled = !blockAlways,
+                    onCheckedChange = { blockBg = it }
+                )
+
+                // 2. Cap Foreground Speed
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceElevated)
+                        .padding(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(s.guardLimitFgTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text(s.guardLimitFgHint, fontSize = 11.sp, color = TextSecondary)
+                        }
+                        Switch(
+                            checked = limitFg && !blockAlways,
+                            enabled = !blockAlways,
+                            onCheckedChange = { limitFg = it }
+                        )
+                    }
+
+                    if (limitFg && !blockAlways) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(s.guardMaxSpeedLabel, fontSize = 11.sp, color = TextSecondary)
+                            Text(
+                                text = formatSpeedKbps(speedKbps.roundToInt()),
+                                fontFamily = MonoFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = AccentCyan
+                            )
+                        }
+
+                        Slider(
+                            value = speedKbps,
+                            onValueChange = { speedKbps = ((it / 128f).roundToInt() * 128).coerceIn(128, 8192).toFloat() },
+                            valueRange = 128f..8192f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = AccentCyan,
+                                activeTrackColor = AccentCyan,
+                                inactiveTrackColor = BgDark
+                            )
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            presets.forEach { preset ->
+                                val selected = speedKbps.roundToInt() == preset
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { speedKbps = preset.toFloat() },
+                                    label = { Text(formatSpeedKbps(preset), fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentCyan.copy(alpha = 0.22f),
+                                        selectedLabelColor = AccentCyan,
+                                        labelColor = TextSecondary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Optional Full Offline
+                ToggleRowCard(
+                    title = s.guardBlockAlwaysTitle,
+                    hint = s.guardBlockAlwaysHint,
+                    checked = blockAlways,
+                    enabled = true,
+                    onCheckedChange = { blockAlways = it }
+                )
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Button(
+                    onClick = {
+                        onSave(
+                            AppGuardRule(
+                                uid = uid,
+                                packageName = packageName,
+                                label = appLabel,
+                                blockBackground = blockBg,
+                                blockAlways = blockAlways,
+                                limitForeground = limitFg,
+                                fgLimitKbps = speedKbps.roundToInt()
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                ) {
+                    Text(s.guardSaveRuleBtn, fontWeight = FontWeight.Bold)
+                }
+
+                if (existingRule != null && onRemove != null) {
+                    OutlinedButton(
+                        onClick = { onRemove(uid) },
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, AccentRose.copy(alpha = 0.55f))
+                    ) {
+                        Text(s.guardRemoveRuleBtn, color = AccentRose, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.cancelBtn, color = TextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ToggleRowCard(
+    title: String,
+    hint: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(SurfaceElevated)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Text(hint, fontSize = 11.sp, color = TextSecondary)
+        }
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun GuardSummaryTile(value: String, label: String, color: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(SurfaceElevated)
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(value, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = color)
+        Spacer(Modifier.height(2.dp))
+        Text(label, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun GuardIcon(icon: ImageBitmap?, fallback: String) {
+    if (icon != null) {
+        Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
+    } else {
+        Box(
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(SurfaceElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(fallback, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentCyan)
+        }
+    }
+}
+
+@Composable
+fun GuardBadge(text: String, color: Color) {
+    Surface(
+        color = color.copy(alpha = 0.16f),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+    ) {
+        Text(
+            text = text,
+            fontFamily = MonoFont,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+fun formatSpeedKbps(kbps: Int): String = if (kbps >= 1024) {
+    val mb = kbps / 1024f
+    if (kbps % 1024 == 0) "${kbps / 1024} MB/s" else String.format(Locale.US, "%.1f MB/s", mb)
+} else {
+    "$kbps KB/s"
+}
+
+private fun formatDataSize(bytes: Long): String = when {
+    bytes >= 1_073_741_824L -> String.format(Locale.US, "%.2f GB", bytes / 1_073_741_824f)
+    bytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576f)
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}

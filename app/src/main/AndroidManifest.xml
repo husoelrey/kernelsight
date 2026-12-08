@@ -37,6 +37,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local read-only eBPF network and system diagnostics initiated by user" />
         </service>
+
+        <service
+            android:name=".service.GuardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local user-configured eBPF per-app background blocker and bandwidth limiter" />
+        </service>
     </application>
 
 </manifest>
