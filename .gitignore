@@ -1,0 +1,16 @@
+*.iml
+.gradle
+/local.properties
+/.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+ebpf-engine/*.o
+ebpf-engine/monitor_bpf_obj.h
+ebpf-engine/rmx_ebpf_monitor_static
+ebpf-engine/librmx_ebpf_monitor.so
