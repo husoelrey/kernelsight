@@ -3,6 +3,9 @@ package dev.husoelrey.kernelsight.data
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import dev.husoelrey.kernelsight.service.CountrySummary
+import dev.husoelrey.kernelsight.service.ServerSummary
+import dev.husoelrey.kernelsight.service.TargetSession
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -10,83 +13,91 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Serializes captured eBPF events + per-app stats to clean JSON and writes to a user-picked SAF Uri.
+ * Serializes the inspected session (target app, countries, deduplicated servers, and raw events)
+ * to clean formatted JSON and writes to a SAF Uri.
  */
 object LogExporter {
 
-    fun suggestedFileName(): String {
+    fun suggestedFileName(target: TargetSession): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return "kernelsight_ebpf_$stamp.json"
+        val slug = target.app?.packageName?.substringAfterLast('.')
+            ?.replace(Regex("[^a-zA-Z0-9_-]"), "")
+            ?.take(20)
+            ?: "device"
+        return "kernelsight_${slug}_$stamp.json"
     }
 
     fun buildJsonString(
         rootInfo: RootInfo,
-        events: List<EbpfEvent>,
-        appStats: List<AppTrafficStat>
+        target: TargetSession,
+        countries: List<CountrySummary>,
+        servers: List<ServerSummary>,
+        events: List<EbpfEvent>
     ): String {
         val root = JSONObject()
 
-        val meta = JSONObject().apply {
-            put("app", "KernelSight V3")
+        root.put("metadata", JSONObject().apply {
+            put("app", "KernelSight V4")
             put("exported_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date()))
             put("device", "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
             put("android_release", Build.VERSION.RELEASE)
             put("kernel_version", rootInfo.kernelVersion)
             put("btf_available", rootInfo.btfAvailable)
-            put("selinux_mode", rootInfo.selinuxMode)
+            put("target_app", target.app?.label ?: "Entire Device")
+            put("target_package", target.app?.packageName ?: "*")
+            put("target_uid", target.app?.uid ?: -1)
+            put("country_count", countries.count { !it.isLocal })
+            put("server_count", servers.size)
             put("event_count", events.size)
-            put("app_count", appStats.size)
-        }
-        root.put("metadata", meta)
+        })
 
-        val statsArr = JSONArray()
-        for (s in appStats) {
-            statsArr.put(JSONObject().apply {
-                put("uid", s.uid)
-                put("app_label", s.appLabel)
-                put("package", s.packageName)
-                put("total_events", s.totalCount)
-                put("tcp_count", s.tcpCount)
-                put("dns_count", s.dnsCount)
-                put("udp_count", s.udpCount)
-                put("udp_bytes", s.udpBytes)
-                put("exec_count", s.execCount)
-                put("open_count", s.openCount)
-                if (s.recentDomains.isNotEmpty()) {
-                    put("recent_domains", JSONArray(s.recentDomains))
-                }
+        val countriesArr = JSONArray()
+        for (c in countries) {
+            countriesArr.put(JSONObject().apply {
+                put("country", c.countryName)
+                put("code", c.countryKey)
+                put("hits", c.hitCount)
+                put("servers", c.serverCount)
+                put("organizations", JSONArray(c.orgs))
             })
         }
-        root.put("app_summary", statsArr)
+        root.put("countries", countriesArr)
+
+        val serversArr = JSONArray()
+        for (srv in servers) {
+            serversArr.put(JSONObject().apply {
+                put("host", srv.displayHost)
+                put("ip", srv.ip)
+                put("port", srv.port)
+                put("protocol", srv.protocol)
+                put("country", srv.intel.country)
+                put("city", srv.intel.city)
+                put("org", srv.intel.org)
+                put("rdns", srv.intel.hostname)
+                put("hits", srv.hitCount)
+                if (srv.bytes > 0) put("bytes", srv.bytes)
+                put("last_seen", srv.lastSeen)
+            })
+        }
+        root.put("servers", serversArr)
 
         val eventsArr = JSONArray()
         for (ev in events) {
             eventsArr.put(JSONObject().apply {
                 put("seq", ev.seqId)
-                put("ts_ns", ev.tsNs)
                 put("wall_time", ev.wallTime)
                 put("type", ev.type.code)
                 put("pid", ev.pid)
                 put("uid", ev.uid)
-                put("app_label", ev.appLabel)
-                put("package", ev.packageName)
+                put("app", ev.appLabel)
                 put("comm", ev.comm)
-                if (ev.path.isNotEmpty()) put("path", ev.path)
                 if (ev.domain.isNotEmpty()) put("domain", ev.domain)
-                if (ev.bytes > 0) put("bytes", ev.bytes)
-                if (ev.family.isNotEmpty()) put("family", ev.family)
-                if (ev.saddr.isNotEmpty()) {
-                    put("saddr", ev.saddr)
-                    put("sport", ev.sport)
-                }
+                if (ev.path.isNotEmpty()) put("path", ev.path)
                 if (ev.daddr.isNotEmpty()) {
                     put("daddr", ev.daddr)
                     put("dport", ev.dport)
                 }
-                if (ev.newstate.isNotEmpty()) {
-                    put("oldstate", ev.oldstate)
-                    put("newstate", ev.newstate)
-                }
+                if (ev.newstate.isNotEmpty()) put("state", ev.newstate)
             })
         }
         root.put("events", eventsArr)

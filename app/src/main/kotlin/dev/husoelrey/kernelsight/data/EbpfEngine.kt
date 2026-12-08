@@ -57,7 +57,7 @@ class EbpfEngine(
         private const val HISTORY_LEN = 30
     }
 
-    fun start(mask: Int = 15, hideNoisyPaths: Boolean = true) {
+    fun start(mask: Int = 12, hideNoisyPaths: Boolean = true, filterUid: Int? = null) {
         if (_status.value.running) return
 
         val binFile = File(binaryPath)
@@ -67,7 +67,8 @@ class EbpfEngine(
         }
 
         val noisyArg = if (hideNoisyPaths) "--no-noisy" else "--all-paths"
-        val cmd = "exec \"$binaryPath\" --mask $mask $noisyArg"
+        val uidArg = if (filterUid != null && filterUid >= 0) " --uid $filterUid" else ""
+        val cmd = "exec \"$binaryPath\" --mask $mask $noisyArg$uidArg"
 
         _status.value = EbpfStatus(running = true, ready = false, totalCaptured = _status.value.totalCaptured)
         startRateTicker()

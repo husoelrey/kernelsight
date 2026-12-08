@@ -1,12 +1,14 @@
 package dev.husoelrey.kernelsight.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -46,9 +48,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,32 +61,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import dev.husoelrey.kernelsight.data.AppTrafficStat
-import dev.husoelrey.kernelsight.data.BatteryInfo
-import dev.husoelrey.kernelsight.data.CpuCoreInfo
 import dev.husoelrey.kernelsight.data.EbpfEvent
 import dev.husoelrey.kernelsight.data.EbpfEventType
 import dev.husoelrey.kernelsight.data.EbpfStatus
-import dev.husoelrey.kernelsight.data.LogExporter
-import dev.husoelrey.kernelsight.data.MemoryInfo
-import dev.husoelrey.kernelsight.data.ProcessEntry
-import dev.husoelrey.kernelsight.data.RateSample
+import dev.husoelrey.kernelsight.data.InstalledApp
 import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.TelemetrySnapshot
-import dev.husoelrey.kernelsight.data.ThermalInfo
+import dev.husoelrey.kernelsight.service.CountrySummary
+import dev.husoelrey.kernelsight.service.ServerSummary
+import dev.husoelrey.kernelsight.service.TargetSession
 import dev.husoelrey.kernelsight.ui.theme.AccentAmber
 import dev.husoelrey.kernelsight.ui.theme.AccentCyan
 import dev.husoelrey.kernelsight.ui.theme.AccentEmerald
@@ -104,28 +99,46 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
     val s = remember(lang) { stringsFor(lang) }
 
     val rootInfo by vm.rootInfo.collectAsStateWithLifecycle()
-    val telemetry by vm.telemetry.collectAsStateWithLifecycle()
-    val autoRefresh by vm.autoRefresh.collectAsStateWithLifecycle()
+    val visibleApps by vm.visibleApps.collectAsStateWithLifecycle()
+    val appsLoading by vm.appsLoading.collectAsStateWithLifecycle()
+    val appSearch by vm.appSearch.collectAsStateWithLifecycle()
+    val showSystemApps by vm.showSystemApps.collectAsStateWithLifecycle()
+
+    val targetSession by vm.targetSession.collectAsStateWithLifecycle()
     val ebpfStatus by vm.ebpfStatus.collectAsStateWithLifecycle()
-    val ebpfEvents by vm.filteredEvents.collectAsStateWithLifecycle()
-    val ebpfFilter by vm.ebpfFilter.collectAsStateWithLifecycle()
-    val hideNoisy by vm.hideNoisyPaths.collectAsStateWithLifecycle()
-    val ebpfQuery by vm.ebpfQuery.collectAsStateWithLifecycle()
-    val appStats by vm.appStats.collectAsStateWithLifecycle()
-    val rateHistory by vm.rateHistory.collectAsStateWithLifecycle()
+    val countries by vm.countries.collectAsStateWithLifecycle()
+    val servers by vm.servers.collectAsStateWithLifecycle()
+    val events by vm.events.collectAsStateWithLifecycle()
     val exportBanner by vm.exportBanner.collectAsStateWithLifecycle()
-    val processes by vm.processes.collectAsStateWithLifecycle()
+
+    val telemetry by vm.telemetry.collectAsStateWithLifecycle()
     val systemBpfPins by vm.systemBpfPins.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var langMenuOpen by remember { mutableStateOf(false) }
+    var pendingAppDialog by remember { mutableStateOf<InstalledApp?>(null) }
+    var showWholeDeviceDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedTab) {
+        vm.setDeviceTabVisible(selectedTab == 2)
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* optional notification permission */ }
 
     val createJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) {
-            vm.exportLogsToUri(uri)
+        if (uri != null) vm.exportLogsToUri(uri)
+    }
+
+    fun startWithPermission(app: InstalledApp?, includeFiles: Boolean, launchTarget: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        vm.startInspecting(app, includeFiles, launchTarget)
+        selectedTab = 1
     }
 
     Scaffold(
@@ -140,28 +153,17 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
+                                .size(9.dp)
                                 .clip(CircleShape)
-                                .background(if (rootInfo.granted) AccentEmerald else AccentRose)
+                                .background(if (rootInfo.granted) AccentEmerald else AccentAmber)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column {
+                            Text("KernelSight", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                             Text(
-                                text = "KernelSight",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = if (rootInfo.granted) {
-                                    "GKI ${rootInfo.kernelVersion.substringBefore('-')} · ${if (rootInfo.btfAvailable) "BTF" else "no-BTF"} · ${s.subtitleRootActive}"
-                                } else {
-                                    s.subtitleIdle
-                                },
-                                fontFamily = MonoFont,
+                                text = if (rootInfo.granted) s.rootReadyShort else s.rootNeededShort,
                                 fontSize = 11.sp,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = TextSecondary
                             )
                         }
                     }
@@ -169,9 +171,11 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                 actions = {
                     if (ebpfStatus.running) {
                         StatusPill(
-                            text = s.badgeEbpfLive,
+                            text = s.liveBadge,
                             color = AccentEmerald,
-                            modifier = Modifier.padding(end = 6.dp)
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .clickable { selectedTab = 1 }
                         )
                     }
                     Box(modifier = Modifier.padding(end = 10.dp)) {
@@ -226,32 +230,20 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = SurfaceDark,
-                tonalElevation = 0.dp
-            ) {
+            NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
                 val tabs = listOf(
-                    Triple(0, s.tabTelemetry, "SYS"),
-                    Triple(1, s.tabEbpf, "BPF"),
-                    Triple(2, s.tabTraffic, "NET"),
-                    Triple(3, s.tabProcesses, "PS")
+                    Triple(0, s.tabApps, "APP"),
+                    Triple(1, s.tabInspector, "NET"),
+                    Triple(2, s.tabDevice, "SYS")
                 )
-                tabs.forEach { (idx, label, tag) ->
+                tabs.forEach { (idx, label, code) ->
                     NavigationBarItem(
                         selected = selectedTab == idx,
-                        onClick = {
-                            selectedTab = idx
-                            if (idx == 3) vm.refreshProcessesAndBpf()
-                        },
+                        onClick = { selectedTab = idx },
                         icon = {
-                            Text(
-                                text = tag,
-                                fontFamily = MonoFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
+                            Text(code, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         },
-                        label = { Text(label, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = { Text(label, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = BgDark,
                             selectedTextColor = AccentEmerald,
@@ -270,831 +262,586 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                 .padding(padding)
         ) {
             when (selectedTab) {
-                0 -> TelemetryTab(
-                    s = s,
-                    rootInfo = rootInfo,
-                    snapshot = telemetry,
-                    autoRefresh = autoRefresh,
-                    onRefreshRoot = vm::refreshRootAndStart,
-                    onToggleAutoRefresh = vm::toggleAutoRefresh
-                )
-                1 -> EbpfTab(
-                    s = s,
-                    rootInfo = rootInfo,
-                    status = ebpfStatus,
-                    events = ebpfEvents,
-                    selectedFilter = ebpfFilter,
-                    hideNoisy = hideNoisy,
-                    query = ebpfQuery,
-                    exportBanner = exportBanner,
-                    onSelectFilter = vm::setEbpfFilter,
-                    onToggleNoisy = vm::setHideNoisyPaths,
-                    onQueryChange = vm::setEbpfQuery,
-                    onToggleStartStop = vm::toggleEbpfMonitor,
-                    onExportJson = { createJsonLauncher.launch(LogExporter.suggestedFileName()) },
-                    onDismissBanner = vm::dismissExportBanner,
-                    onClear = vm::clearEbpfEvents,
-                    onRefreshRoot = vm::refreshRootAndStart
-                )
-                2 -> TrafficTab(
+                0 -> AppsHomeTab(
                     s = s,
                     rootInfo = rootInfo,
                     ebpfStatus = ebpfStatus,
-                    appStats = appStats,
-                    rateHistory = rateHistory,
-                    onToggleStartStop = vm::toggleEbpfMonitor,
-                    onExportJson = { createJsonLauncher.launch(LogExporter.suggestedFileName()) },
-                    onAppClicked = { stat ->
-                        vm.setEbpfFilter(EbpfFilter.ALL)
-                        vm.setEbpfQuery(stat.uid.toString())
-                        selectedTab = 1
-                    }
+                    activeTarget = targetSession,
+                    apps = visibleApps,
+                    loading = appsLoading,
+                    search = appSearch,
+                    showSystem = showSystemApps,
+                    iconProvider = vm::getAppIcon,
+                    onSearchChange = vm::setAppSearch,
+                    onToggleSystem = vm::setShowSystemApps,
+                    onCheckRoot = vm::refreshRoot,
+                    onOpenInspector = { selectedTab = 1 },
+                    onAppSelected = { pendingAppDialog = it },
+                    onWholeDeviceClicked = { showWholeDeviceDialog = true }
                 )
-                3 -> ProcessesTab(
+                1 -> InspectorTab(
+                    s = s,
+                    target = targetSession,
+                    status = ebpfStatus,
+                    countries = countries,
+                    servers = servers,
+                    events = events,
+                    exportBanner = exportBanner,
+                    iconProvider = vm::getAppIcon,
+                    onPickAnotherApp = { selectedTab = 0 },
+                    onOpenTargetApp = vm::openTargetApp,
+                    onStop = vm::stopInspecting,
+                    onResume = vm::resumeLastSession,
+                    onExportJson = { createJsonLauncher.launch(vm.suggestedExportFileName()) },
+                    onClear = vm::clearSession,
+                    onDismissBanner = vm::dismissExportBanner
+                )
+                2 -> DeviceHealthTab(
                     s = s,
                     rootInfo = rootInfo,
-                    processes = processes,
-                    systemBpfPins = systemBpfPins,
-                    onRefresh = vm::refreshProcessesAndBpf
+                    snapshot = telemetry,
+                    bpfPins = systemBpfPins,
+                    onCheckRoot = vm::refreshRoot,
+                    onRefresh = vm::refreshDeviceOnce
                 )
             }
         }
     }
+
+    // Launch & Listen Dialog for a chosen App
+    pendingAppDialog?.let { app ->
+        StartListenDialog(
+            s = s,
+            title = app.label,
+            subtitle = app.packageName,
+            icon = vm.getAppIcon(app.packageName),
+            canLaunch = app.hasLauncher,
+            rootGranted = rootInfo.granted,
+            onDismiss = { pendingAppDialog = null },
+            onListenAndOpen = { includeFiles ->
+                pendingAppDialog = null
+                startWithPermission(app, includeFiles, launchTarget = true)
+            },
+            onListenOnly = { includeFiles ->
+                pendingAppDialog = null
+                startWithPermission(app, includeFiles, launchTarget = false)
+            }
+        )
+    }
+
+    // Whole Device dialog
+    if (showWholeDeviceDialog) {
+        StartListenDialog(
+            s = s,
+            title = s.monitorWholeDevice,
+            subtitle = s.wholeDeviceSub,
+            icon = null,
+            canLaunch = false,
+            rootGranted = rootInfo.granted,
+            onDismiss = { showWholeDeviceDialog = false },
+            onListenAndOpen = {},
+            onListenOnly = { includeFiles ->
+                showWholeDeviceDialog = false
+                startWithPermission(null, includeFiles, launchTarget = false)
+            }
+        )
+    }
 }
 
-/* ==================== TAB 1: HARDWARE & KERNEL TELEMETRY ==================== */
+/* ==================== TAB 1: CALM APP PICKER ==================== */
 
 @Composable
-private fun TelemetryTab(
+private fun AppsHomeTab(
     s: AppStrings,
     rootInfo: RootInfo,
-    snapshot: TelemetrySnapshot,
-    autoRefresh: Boolean,
-    onRefreshRoot: () -> Unit,
-    onToggleAutoRefresh: () -> Unit
+    ebpfStatus: EbpfStatus,
+    activeTarget: TargetSession,
+    apps: List<InstalledApp>,
+    loading: Boolean,
+    search: String,
+    showSystem: Boolean,
+    iconProvider: (String) -> ImageBitmap?,
+    onSearchChange: (String) -> Unit,
+    onToggleSystem: (Boolean) -> Unit,
+    onCheckRoot: () -> Unit,
+    onOpenInspector: () -> Unit,
+    onAppSelected: (InstalledApp) -> Unit,
+    onWholeDeviceClicked: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
-            RootStatusCard(s, rootInfo, autoRefresh, onRefreshRoot, onToggleAutoRefresh)
-        }
-        if (rootInfo.granted) {
+        if (!rootInfo.granted) {
             item {
-                CpuCoresCard(s, snapshot.cpus, snapshot.loadAvg, snapshot.uptimeSec)
-            }
-            item {
-                BatteryAndMemoryRow(s, snapshot.battery, snapshot.memory)
-            }
-            item {
-                ThermalCard(s, snapshot.thermals)
-            }
-        }
-    }
-}
-
-@Composable
-private fun RootStatusCard(
-    s: AppStrings,
-    rootInfo: RootInfo,
-    autoRefresh: Boolean,
-    onRefreshRoot: () -> Unit,
-    onToggleAutoRefresh: () -> Unit
-) {
-    PanelCard(borderColor = if (rootInfo.granted) AccentEmerald.copy(alpha = 0.45f) else AccentRose.copy(alpha = 0.55f)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(s.rootCardTitle, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            StatusPill(
-                text = if (rootInfo.granted) s.rootActive else s.rootMissing,
-                color = if (rootInfo.granted) AccentEmerald else AccentRose
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = rootInfo.idOutput.ifBlank { s.rootNotChecked },
-            fontFamily = MonoFont,
-            fontSize = 11.sp,
-            color = TextSecondary
-        )
-        if (rootInfo.granted) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Kernel: ${rootInfo.kernelVersion}",
-                fontFamily = MonoFont,
-                fontSize = 11.sp,
-                color = AccentCyan
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusPill(
-                    text = if (rootInfo.btfAvailable) s.btfYes else s.btfNo,
-                    color = if (rootInfo.btfAvailable) AccentEmerald else AccentAmber
-                )
-                StatusPill(text = "SELinux: ${rootInfo.selinuxMode}", color = AccentViolet)
-                StatusPill(
-                    text = if (rootInfo.binaryExists) s.binOk else s.binMissing,
-                    color = if (rootInfo.binaryExists) AccentCyan else AccentRose
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = autoRefresh, onCheckedChange = { onToggleAutoRefresh() })
-                    Spacer(Modifier.width(8.dp))
-                    Text(s.autoRefreshLabel, fontSize = 12.sp, color = TextPrimary)
-                }
-                OutlinedButton(
-                    onClick = onRefreshRoot,
-                    border = BorderStroke(1.dp, BorderSubtle),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(s.refreshBtn, fontSize = 12.sp, color = TextPrimary)
-                }
-            }
-        } else {
-            Spacer(Modifier.height(8.dp))
-            Text(text = rootInfo.error ?: s.rootPromptDefault, fontSize = 12.sp, color = AccentAmber)
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = onRefreshRoot,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
-            ) {
-                Text(s.rootRequestBtn, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CpuCoresCard(s: AppStrings, cpus: List<CpuCoreInfo>, loadAvg: String, uptimeSec: Long) {
-    PanelCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(s.cpuTitle, style = MaterialTheme.typography.titleMedium)
-            Text("Load: $loadAvg", fontFamily = MonoFont, fontSize = 11.sp, color = AccentCyan)
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "${s.uptimeLabel}: ${formatUptime(uptimeSec, s)}",
-            fontFamily = MonoFont,
-            fontSize = 11.sp,
-            color = TextSecondary
-        )
-        Spacer(Modifier.height(10.dp))
-        if (cpus.isEmpty()) {
-            Text(s.readingLabel, fontSize = 12.sp, color = TextSecondary)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                cpus.chunked(2).forEach { pair ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        pair.forEach { core ->
-                            val isBig = core.maxMhz >= 2300
-                            val barColor = when {
-                                core.ratio > 0.85f -> AccentRose
-                                isBig -> AccentAmber
-                                else -> AccentEmerald
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SurfaceElevated)
-                                    .padding(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "CPU${core.coreId} ${if (isBig) "BIG" else "LIT"}",
-                                        fontFamily = MonoFont,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isBig) AccentAmber else TextPrimary
-                                    )
-                                    Text("${core.curMhz} MHz", fontFamily = MonoFont, fontSize = 11.sp, color = barColor)
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                LinearProgressIndicator(
-                                    progress = { core.ratio },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = barColor,
-                                    trackColor = BgDark
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text("max ${core.maxMhz} MHz", fontFamily = MonoFont, fontSize = 9.sp, color = TextSecondary)
-                            }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BatteryAndMemoryRow(s: AppStrings, battery: BatteryInfo, memory: MemoryInfo) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        PanelCard(modifier = Modifier.weight(1f)) {
-            Text(s.batteryTitle, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = if (battery.capacityPct >= 0) "${battery.capacityPct}% · ${battery.status}" else "-",
-                fontFamily = MonoFont,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = AccentEmerald
-            )
-            Spacer(Modifier.height(6.dp))
-            MetricLine(s.voltageLabel, "${battery.voltageMv} mV")
-            MetricLine(s.currentLabel, "${battery.currentMa} mA")
-            MetricLine(s.tempLabel, String.format(Locale.US, "%.1f °C", battery.tempC))
-            MetricLine(s.healthLabel, battery.health)
-        }
-
-        PanelCard(modifier = Modifier.weight(1f)) {
-            Text(s.ramTitle, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "${memory.usedMb} / ${memory.totalMb} MB",
-                fontFamily = MonoFont,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = AccentCyan
-            )
-            Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { memory.usedRatio },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-                color = if (memory.usedRatio > 0.85f) AccentRose else AccentCyan,
-                trackColor = BgDark
-            )
-            Spacer(Modifier.height(8.dp))
-            MetricLine(s.availableLabel, "${memory.availableMb} MB")
-            MetricLine(s.swapLabel, "${memory.swapTotalMb - memory.swapFreeMb}/${memory.swapTotalMb} MB")
-        }
-    }
-}
-
-@Composable
-private fun ThermalCard(s: AppStrings, thermals: List<ThermalInfo>) {
-    PanelCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(s.thermalTitle, style = MaterialTheme.typography.titleMedium)
-            Text("${thermals.size} ${s.sensorsUnit}", fontFamily = MonoFont, fontSize = 11.sp, color = TextSecondary)
-        }
-        Spacer(Modifier.height(10.dp))
-        if (thermals.isEmpty()) {
-            Text(s.thermalWaiting, fontSize = 12.sp, color = TextSecondary)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                thermals.chunked(2).forEach { pair ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { z ->
-                            val col = when {
-                                z.tempC >= 52f -> AccentRose
-                                z.tempC >= 42f -> AccentAmber
-                                else -> AccentEmerald
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(SurfaceElevated)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = z.name,
-                                    fontFamily = MonoFont,
-                                    fontSize = 11.sp,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = String.format(Locale.US, "%.1f°C", z.tempC),
-                                    fontFamily = MonoFont,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = col
-                                )
-                            }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/* ==================== TAB 2: LIVE EBPF MONITOR ==================== */
-
-@Composable
-private fun EbpfTab(
-    s: AppStrings,
-    rootInfo: RootInfo,
-    status: EbpfStatus,
-    events: List<EbpfEvent>,
-    selectedFilter: EbpfFilter,
-    hideNoisy: Boolean,
-    query: String,
-    exportBanner: String?,
-    onSelectFilter: (EbpfFilter) -> Unit,
-    onToggleNoisy: (Boolean) -> Unit,
-    onQueryChange: (String) -> Unit,
-    onToggleStartStop: () -> Unit,
-    onExportJson: () -> Unit,
-    onDismissBanner: () -> Unit,
-    onClear: () -> Unit,
-    onRefreshRoot: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        PanelCard(borderColor = if (status.ready) AccentEmerald.copy(alpha = 0.5f) else BorderSubtle) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(s.ebpfTitle, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = when {
-                            status.ready -> s.ebpfReadyFmt(status.loadedProgs, status.daemonPid, status.totalCaptured)
-                            status.running -> s.ebpfLoading
-                            else -> s.ebpfIdleDesc
-                        },
-                        fontFamily = MonoFont,
-                        fontSize = 11.sp,
-                        color = if (status.ready) AccentEmerald else TextSecondary
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                if (rootInfo.granted) {
+                CalmCard(borderColor = AccentAmber.copy(alpha = 0.55f)) {
+                    Text(s.rootBannerTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = AccentAmber)
+                    Spacer(Modifier.height(4.dp))
+                    Text(s.rootBannerBody, fontSize = 12.sp, color = TextSecondary)
+                    Spacer(Modifier.height(10.dp))
                     Button(
-                        onClick = onToggleStartStop,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (status.running) AccentRose else AccentEmerald,
-                            contentColor = BgDark
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        onClick = onCheckRoot,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
                     ) {
-                        Text(
-                            text = if (status.running) s.stopBtn else s.startBtn,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = onRefreshRoot,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentAmber, contentColor = BgDark),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(s.grantRootBtn, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(s.checkRootBtn, fontWeight = FontWeight.Bold)
                     }
                 }
             }
+        }
 
-            if (status.error != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = AccentRose)
-            }
-
-            if (exportBanner != null) {
-                Spacer(Modifier.height(6.dp))
+        if (ebpfStatus.running) {
+            item {
+                val activeName = activeTarget.app?.label ?: s.allDeviceLabel
                 Surface(
-                    onClick = onDismissBanner,
-                    color = AccentCyan.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.45f)),
+                    onClick = onOpenInspector,
+                    color = AccentEmerald.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "$exportBanner  (✕)",
-                        fontFamily = MonoFont,
-                        fontSize = 11.sp,
-                        color = AccentCyan,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                EbpfFilter.entries.forEach { f ->
-                    val label = when (f) {
-                        EbpfFilter.ALL -> s.filterAll
-                        EbpfFilter.DNS -> s.filterDns
-                        EbpfFilter.UDP -> s.filterUdp
-                        EbpfFilter.TCP -> s.filterTcp
-                        EbpfFilter.EXEC -> s.filterExec
-                        EbpfFilter.OPEN -> s.filterOpen
-                    }
-                    FilterChip(
-                        selected = selectedFilter == f,
-                        onClick = { onSelectFilter(f) },
-                        label = { Text(label, fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentEmerald.copy(alpha = 0.22f),
-                            selectedLabelColor = AccentEmerald,
-                            labelColor = TextSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selectedFilter == f,
-                            borderColor = BorderSubtle,
-                            selectedBorderColor = AccentEmerald
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(AccentEmerald))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = s.listeningNowBanner(activeName),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AccentEmerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "${s.openInspectorBtn} →",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentEmerald
                         )
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = hideNoisy,
-                        onCheckedChange = onToggleNoisy,
-                        enabled = !status.running
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = s.hideNoisyLabel,
-                        fontSize = 11.sp,
-                        color = if (status.running) TextSecondary else TextPrimary
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = onExportJson,
-                        enabled = events.isNotEmpty(),
-                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.55f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                    ) {
-                        Text(s.exportJsonBtn, fontSize = 11.sp, color = AccentCyan)
-                    }
-                    OutlinedButton(
-                        onClick = onClear,
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                    ) {
-                        Text("${s.clearBtn} (${events.size})", fontSize = 11.sp, color = TextSecondary)
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(6.dp))
+        item {
+            Column {
+                Text(s.pickAppTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Spacer(Modifier.height(2.dp))
+                Text(s.pickAppSubtitle, fontSize = 13.sp, color = TextSecondary)
+            }
+        }
 
+        item {
             OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                placeholder = { Text(s.searchPlaceholder, fontSize = 12.sp) },
+                value = search,
+                onValueChange = onSearchChange,
+                placeholder = { Text(s.searchAppsHint, fontSize = 13.sp) },
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentCyan,
+                    focusedBorderColor = AccentEmerald,
                     unfocusedBorderColor = BorderSubtle,
+                    focusedContainerColor = SurfaceDark,
+                    unfocusedContainerColor = SurfaceDark,
                     focusedTextColor = TextPrimary,
                     unfocusedTextColor = TextPrimary
                 )
             )
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        if (events.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = if (status.running) s.emptyEbpfRunning else s.emptyEbpfStopped,
-                    color = TextSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(24.dp)
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(events, key = { it.seqId }) { ev ->
-                    EbpfEventRow(ev)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EbpfEventRow(ev: EbpfEvent) {
-    val badgeColor = when (ev.type) {
-        EbpfEventType.DNS -> AccentViolet
-        EbpfEventType.NET_UDP -> AccentAmber
-        EbpfEventType.NET_TCP -> AccentCyan
-        EbpfEventType.EXEC -> AccentRose
-        EbpfEventType.OPENAT -> AccentEmerald
-        EbpfEventType.UNKNOWN -> TextSecondary
-    }
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, BorderSubtle),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                Surface(
+                    onClick = onWholeDeviceClicked,
+                    color = SurfaceDark,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderSubtle)
                 ) {
-                    StatusPill(text = ev.type.badge, color = badgeColor)
-                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = ev.appLabel,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "🌐  ${s.monitorWholeDevice}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AccentCyan,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(ev.wallTime, fontFamily = MonoFont, fontSize = 10.sp, color = TextSecondary)
+
+                FilterChip(
+                    selected = showSystem,
+                    onClick = { onToggleSystem(!showSystem) },
+                    label = { Text(s.showSystemApps, fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SurfaceElevated,
+                        selectedLabelColor = TextPrimary,
+                        labelColor = TextSecondary
+                    )
+                )
             }
+        }
 
-            Spacer(Modifier.height(4.dp))
-
-            Text(
-                text = "${ev.packageName}  ·  comm=${ev.comm}  ·  pid=${ev.pid}  ·  uid=${ev.uid}",
-                fontFamily = MonoFont,
-                fontSize = 10.sp,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(Modifier.height(5.dp))
-
-            when (ev.type) {
-                EbpfEventType.DNS -> {
+        if (loading) {
+            item {
+                Text(s.loadingApps, fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(top = 16.dp))
+            }
+        } else {
+            items(apps, key = { it.packageName }) { app ->
+                val icon = remember(app.packageName) { iconProvider(app.packageName) }
+                Surface(
+                    onClick = { onAppSelected(app) },
+                    color = SurfaceDark,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = ev.domain.ifBlank { "${ev.daddr}:${ev.dport}" },
-                            fontFamily = MonoFont,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentViolet,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "-> ${ev.daddr}:53 (${ev.bytes}B)",
-                            fontFamily = MonoFont,
-                            fontSize = 10.sp,
-                            color = TextSecondary
-                        )
-                    }
-                }
-                EbpfEventType.NET_UDP -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${ev.family.uppercase()} -> ${ev.daddr}:${ev.dport}",
-                            fontFamily = MonoFont,
-                            fontSize = 11.sp,
-                            color = AccentAmber,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        StatusPill(text = "${ev.bytes} B", color = AccentAmber)
-                    }
-                }
-                EbpfEventType.NET_TCP -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${ev.saddr}:${ev.sport}  ->  ${ev.daddr}:${ev.dport}",
-                            fontFamily = MonoFont,
-                            fontSize = 11.sp,
-                            color = AccentCyan,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        val stColor = when (ev.newstate) {
-                            "SYN_SENT" -> AccentAmber
-                            "ESTABLISHED" -> AccentEmerald
-                            else -> TextSecondary
+                        AppIconBox(icon = icon, fallbackLetter = app.label.take(1).uppercase())
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = app.label,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = app.packageName,
+                                fontFamily = MonoFont,
+                                fontSize = 11.sp,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        StatusPill(text = ev.newstate, color = stColor)
+                        Text("›", fontSize = 20.sp, color = TextSecondary)
                     }
-                }
-                else -> {
-                    Text(
-                        text = ev.path,
-                        fontFamily = MonoFont,
-                        fontSize = 11.sp,
-                        color = if (ev.type == EbpfEventType.EXEC) AccentRose else TextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
     }
 }
 
-/* ==================== TAB 3: LIVE TRAFFIC & PER-APP CHART ==================== */
+@Composable
+private fun StartListenDialog(
+    s: AppStrings,
+    title: String,
+    subtitle: String,
+    icon: ImageBitmap?,
+    canLaunch: Boolean,
+    rootGranted: Boolean,
+    onDismiss: () -> Unit,
+    onListenAndOpen: (Boolean) -> Unit,
+    onListenOnly: (Boolean) -> Unit
+) {
+    var includeFiles by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    AppIconBox(icon = icon, fallbackLetter = title.take(1))
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column {
+                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(subtitle, fontFamily = MonoFont, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!rootGranted) {
+                    Text(s.rootBannerBody, fontSize = 12.sp, color = AccentAmber)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(s.includeFilesToggle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
+                        Text(s.includeFilesHint, fontSize = 11.sp, color = TextSecondary)
+                    }
+                    Switch(checked = includeFiles, onCheckedChange = { includeFiles = it })
+                }
+
+                if (canLaunch) {
+                    Button(
+                        onClick = { onListenAndOpen(includeFiles) },
+                        enabled = rootGranted,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                    ) {
+                        Text(s.listenAndOpenBtn, fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onListenOnly(includeFiles) },
+                    enabled = rootGranted,
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                ) {
+                    Text(s.listenBackgroundBtn, color = AccentCyan, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.cancelBtn, color = TextSecondary)
+            }
+        }
+    )
+}
+
+/* ==================== TAB 2: CALM APP INSPECTOR ==================== */
 
 @Composable
-private fun TrafficTab(
+private fun InspectorTab(
     s: AppStrings,
-    rootInfo: RootInfo,
-    ebpfStatus: EbpfStatus,
-    appStats: List<AppTrafficStat>,
-    rateHistory: List<RateSample>,
-    onToggleStartStop: () -> Unit,
+    target: TargetSession,
+    status: EbpfStatus,
+    countries: List<CountrySummary>,
+    servers: List<ServerSummary>,
+    events: List<EbpfEvent>,
+    exportBanner: String?,
+    iconProvider: (String) -> ImageBitmap?,
+    onPickAnotherApp: () -> Unit,
+    onOpenTargetApp: () -> Unit,
+    onStop: () -> Unit,
+    onResume: () -> Unit,
     onExportJson: () -> Unit,
-    onAppClicked: (AppTrafficStat) -> Unit
+    onClear: () -> Unit,
+    onDismissBanner: () -> Unit
 ) {
-    val totalTcp = appStats.sumOf { it.tcpCount }
-    val totalDns = appStats.sumOf { it.dnsCount }
-    val totalUdp = appStats.sumOf { it.udpCount }
-    val totalUdpBytes = appStats.sumOf { it.udpBytes }
-    val latestRate = rateHistory.lastOrNull()?.total ?: 0
-    val peakRate = (rateHistory.maxOfOrNull { it.total } ?: 1).coerceAtLeast(1)
+    val hasSession = status.running || servers.isNotEmpty() || events.isNotEmpty() || target.app != null
+    var subView by remember { mutableIntStateOf(0) } // 0 = Countries, 1 = Servers, 2 = Details
+
+    if (!hasSession) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("🔍", fontSize = 40.sp)
+                Spacer(Modifier.height(12.dp))
+                Text(s.noSessionTitle, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Spacer(Modifier.height(6.dp))
+                Text(s.noSessionBody, fontSize = 13.sp, color = TextSecondary)
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = onPickAnotherApp,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                ) {
+                    Text(s.chooseAppBtn, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        return
+    }
+
+    val realCountryCount = countries.count { !it.isLocal && it.countryKey != "RESOLVING" && it.countryKey != "UNKNOWN" }
+    val totalRequests = servers.sumOf { it.hitCount }
+    val targetIcon = target.app?.let { remember(it.packageName) { iconProvider(it.packageName) } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Calm Session Header Card
         item {
-            PanelCard(borderColor = if (ebpfStatus.ready) AccentCyan.copy(alpha = 0.5f) else BorderSubtle) {
+            CalmCard(borderColor = if (status.running) AccentEmerald.copy(alpha = 0.5f) else BorderSubtle) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (targetIcon != null) {
+                        AppIconBox(icon = targetIcon, fallbackLetter = target.app?.label?.take(1) ?: "A")
+                        Spacer(Modifier.width(12.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(s.trafficOverviewTitle, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "$latestRate ${s.eventsPerSecUnit} · peak $peakRate ${s.eventsPerSecUnit}",
-                            fontFamily = MonoFont,
-                            fontSize = 11.sp,
-                            color = AccentCyan
+                            text = target.app?.label ?: s.allDeviceLabel,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (status.running) s.statusListening else s.statusPaused,
+                            fontSize = 12.sp,
+                            color = if (status.running) AccentEmerald else TextSecondary
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = onExportJson,
-                            enabled = appStats.isNotEmpty(),
-                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.55f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    if (status.running) {
+                        Button(
+                            onClick = onStop,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentRose, contentColor = BgDark),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            Text("JSON", fontSize = 11.sp, color = AccentCyan, fontWeight = FontWeight.Bold)
+                            Text(s.stopBtn, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
-                        if (rootInfo.granted) {
-                            Button(
-                                onClick = onToggleStartStop,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (ebpfStatus.running) AccentRose else AccentEmerald,
-                                    contentColor = BgDark
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = if (ebpfStatus.running) s.stopBtn else s.startBtn,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                    } else {
+                        Button(
+                            onClick = onResume,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(s.resumeBtn, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
 
-                // KPI Summary Row
+                // 3 Calm Numbers — zero flicker overload
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    KpiChip(s.kpiTcp, totalTcp.toString(), AccentCyan, Modifier.weight(1f))
-                    KpiChip(s.kpiDns, totalDns.toString(), AccentViolet, Modifier.weight(1f))
-                    KpiChip(s.kpiUdp, totalUdp.toString(), AccentAmber, Modifier.weight(1f))
-                    KpiChip(s.kpiUdpBytes, formatBytes(totalUdpBytes), AccentEmerald, Modifier.weight(1f))
+                    CalmStatTile(realCountryCount.toString(), s.statCountries, AccentEmerald, Modifier.weight(1f))
+                    CalmStatTile(servers.size.toString(), s.statServers, AccentCyan, Modifier.weight(1f))
+                    CalmStatTile(totalRequests.toString(), s.statRequests, AccentViolet, Modifier.weight(1f))
                 }
-            }
-        }
 
-        // Live 30s Sparkline Chart
-        item {
-            PanelCard {
+                if (status.error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = AccentRose)
+                }
+
+                Spacer(Modifier.height(10.dp))
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(s.liveRateTitle, style = MaterialTheme.typography.titleMedium)
-                    Text("$latestRate ${s.eventsPerSecUnit}", fontFamily = MonoFont, fontSize = 11.sp, color = AccentEmerald)
+                    if (target.app?.hasLauncher == true) {
+                        OutlinedButton(
+                            onClick = onOpenTargetApp,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.5f)),
+                            contentPadding = PaddingValues(vertical = 6.dp)
+                        ) {
+                            Text(s.openTargetAppBtn, fontSize = 12.sp, color = AccentEmerald)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onExportJson,
+                        enabled = servers.isNotEmpty() || events.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(vertical = 6.dp)
+                    ) {
+                        Text(s.exportJsonBtn, fontSize = 12.sp, color = AccentCyan)
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LegendDot(s.legendNetwork, AccentCyan)
-                    LegendDot(s.legendSystem, AccentEmerald)
-                }
-                Spacer(Modifier.height(10.dp))
-                LiveThroughputChart(
-                    samples = rateHistory,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(110.dp)
-                )
             }
         }
 
-        // Per-App Stacked Traffic Bar Chart
-        item {
-            PanelCard {
-                Text(s.topAppsTitle, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(2.dp))
-                Text(s.tapAppToFilterHint, fontSize = 11.sp, color = TextSecondary)
-                Spacer(Modifier.height(10.dp))
+        if (exportBanner != null) {
+            item {
+                Surface(
+                    onClick = onDismissBanner,
+                    color = AccentCyan.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "$exportBanner  (✕)",
+                        fontSize = 12.sp,
+                        color = AccentCyan,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
 
-                if (appStats.isEmpty()) {
-                    Text(s.noTrafficYet, fontSize = 12.sp, color = TextSecondary)
-                } else {
-                    val maxTotal = (appStats.maxOfOrNull { it.totalCount } ?: 1).coerceAtLeast(1)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        appStats.forEach { stat ->
-                            PerAppTrafficRow(
-                                s = s,
-                                stat = stat,
-                                maxTotal = maxTotal,
-                                onClick = { onAppClicked(stat) }
-                            )
-                        }
+        // Clean 3-pill sub-navigation: Countries | Servers | Details
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    0 to s.viewCountries,
+                    1 to s.viewServers,
+                    2 to s.viewDetails
+                ).forEach { (idx, label) ->
+                    FilterChip(
+                        selected = subView == idx,
+                        onClick = { subView = idx },
+                        label = { Text(label, fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentEmerald.copy(alpha = 0.2f),
+                            selectedLabelColor = AccentEmerald,
+                            labelColor = TextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = subView == idx,
+                            borderColor = BorderSubtle,
+                            selectedBorderColor = AccentEmerald
+                        )
+                    )
+                }
+            }
+        }
+
+        if (servers.isEmpty() && subView != 2) {
+            item {
+                CalmCard {
+                    Text(s.waitingTrafficTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Spacer(Modifier.height(6.dp))
+                    Text(s.waitingTrafficBody, fontSize = 13.sp, color = TextSecondary)
+                }
+            }
+        } else {
+            when (subView) {
+                0 -> {
+                    item {
+                        Text(s.tapToExpandHint, fontSize = 11.sp, color = TextSecondary)
+                    }
+                    items(countries, key = { it.countryKey }) { c ->
+                        ExpandableCountryCard(s, c)
+                    }
+                }
+                1 -> {
+                    item {
+                        Text(s.tapToExpandHint, fontSize = 11.sp, color = TextSecondary)
+                    }
+                    items(servers, key = { it.key }) { srv ->
+                        ExpandableServerCard(s, srv)
+                    }
+                }
+                2 -> {
+                    item {
+                        DetailsSubView(s = s, events = events, onClear = onClear)
                     }
                 }
             }
@@ -1103,293 +850,468 @@ private fun TrafficTab(
 }
 
 @Composable
-private fun LiveThroughputChart(samples: List<RateSample>, modifier: Modifier = Modifier) {
-    val maxVal = (samples.maxOfOrNull { it.total } ?: 4).coerceAtLeast(4).toFloat()
-    Canvas(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(BgDark)
-            .padding(8.dp)
-    ) {
-        val w = size.width
-        val h = size.height
-        if (samples.size < 2 || w <= 0f || h <= 0f) return@Canvas
+private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
+    var expanded by remember(country.countryKey) { mutableStateOf(false) }
 
-        // Horizontal subtle grid lines
-        for (g in 1..3) {
-            val y = h * (g / 4f)
-            drawLine(
-                color = BorderSubtle.copy(alpha = 0.45f),
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = 1f
-            )
-        }
-
-        val stepX = w / (samples.size - 1).toFloat()
-        val sysPath = Path()
-        val netPath = Path()
-
-        samples.forEachIndexed { idx, sample ->
-            val x = idx * stepX
-            val totalY = h - (sample.total / maxVal) * (h - 6f)
-            val netY = h - (sample.netEvents / maxVal) * (h - 6f)
-
-            if (idx == 0) {
-                sysPath.moveTo(x, totalY)
-                netPath.moveTo(x, netY)
-            } else {
-                sysPath.lineTo(x, totalY)
-                netPath.lineTo(x, netY)
-            }
-
-            // Stacked mini-bar for each second
-            val barW = (stepX * 0.45f).coerceIn(2f, 8f)
-            if (sample.total > 0) {
-                val barH = (sample.total / maxVal) * (h - 6f)
-                drawRoundRect(
-                    color = AccentEmerald.copy(alpha = 0.25f),
-                    topLeft = Offset(x - barW / 2f, h - barH),
-                    size = Size(barW, barH),
-                    cornerRadius = CornerRadius(2f, 2f)
-                )
-            }
-            if (sample.netEvents > 0) {
-                val netH = (sample.netEvents / maxVal) * (h - 6f)
-                drawRoundRect(
-                    color = AccentCyan.copy(alpha = 0.5f),
-                    topLeft = Offset(x - barW / 2f, h - netH),
-                    size = Size(barW, netH),
-                    cornerRadius = CornerRadius(2f, 2f)
-                )
-            }
-        }
-
-        drawPath(sysPath, color = AccentEmerald, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
-        drawPath(netPath, color = AccentCyan, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+    val displayName = when (country.countryKey) {
+        "LOCAL" -> s.localNetworkLabel
+        "RESOLVING" -> s.resolvingLabel
+        else -> country.countryName
     }
-}
 
-@Composable
-private fun PerAppTrafficRow(
-    s: AppStrings,
-    stat: AppTrafficStat,
-    maxTotal: Int,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceElevated)
-            .clickable(onClick = onClick)
-            .padding(10.dp)
+    CalmCard(
+        modifier = Modifier.clickable { expanded = !expanded },
+        borderColor = if (expanded) AccentEmerald.copy(alpha = 0.45f) else BorderSubtle
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Text(country.flag, fontSize = 26.sp)
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stat.appLabel,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${stat.packageName} · UID ${stat.uid}",
-                    fontFamily = MonoFont,
-                    fontSize = 10.sp,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(displayName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                if (country.orgs.isNotEmpty()) {
+                    Text(
+                        text = country.orgs.joinToString(" · "),
+                        fontSize = 12.sp,
+                        color = AccentCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = "${country.serverCount} ${s.serversUnit}",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = "${stat.totalCount}",
-                fontFamily = MonoFont,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = AccentCyan
-            )
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Stacked proportional bar (TCP cyan | DNS violet | UDP amber | File+Exec emerald)
-        val totalRatio = (stat.totalCount.toFloat() / maxTotal).coerceIn(0.04f, 1f)
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(BgDark)
-        ) {
-            val fullW = size.width * totalRatio
-            val t = stat.totalCount.coerceAtLeast(1).toFloat()
-            var cursor = 0f
-
-            fun drawSeg(count: Int, color: Color) {
-                if (count <= 0) return
-                val segW = fullW * (count / t)
-                drawRect(color = color, topLeft = Offset(cursor, 0f), size = Size(segW, size.height))
-                cursor += segW
-            }
-
-            drawSeg(stat.tcpCount, AccentCyan)
-            drawSeg(stat.dnsCount, AccentViolet)
-            drawSeg(stat.udpCount, AccentAmber)
-            drawSeg(stat.execCount + stat.openCount, AccentEmerald)
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (stat.tcpCount > 0) MiniCount("TCP", stat.tcpCount, AccentCyan)
-            if (stat.dnsCount > 0) MiniCount("DNS", stat.dnsCount, AccentViolet)
-            if (stat.udpCount > 0) MiniCount("UDP", stat.udpCount, AccentAmber)
-            if (stat.execCount > 0) MiniCount("EXEC", stat.execCount, AccentRose)
-            if (stat.openCount > 0) MiniCount("OPEN", stat.openCount, AccentEmerald)
-            if (stat.udpBytes > 0) {
+            Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = formatBytes(stat.udpBytes),
+                    text = "${country.hitCount}",
                     fontFamily = MonoFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = AccentEmerald
+                )
+                Text(
+                    text = "${country.serverCount} ${s.serversUnit}",
                     fontSize = 10.sp,
                     color = TextSecondary
                 )
             }
         }
 
-        if (stat.recentDomains.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "${s.recentDnsPrefix} ${stat.recentDomains.joinToString(", ")}",
-                fontFamily = MonoFont,
-                fontSize = 10.sp,
-                color = AccentViolet,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier.padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HorizontalDivider(color = BorderSubtle)
+                country.servers.forEach { srv ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SurfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = srv.displayHost,
+                                fontFamily = MonoFont,
+                                fontSize = 12.sp,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("${srv.protocol} · ${srv.ip}:${srv.port}")
+                                    if (srv.intel.city.isNotBlank()) append(" · ${srv.intel.city}")
+                                },
+                                fontFamily = MonoFont,
+                                fontSize = 10.sp,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${srv.hitCount}×",
+                            fontFamily = MonoFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = AccentCyan
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-/* ==================== TAB 4: PROCESSES & SYSTEM BPF ==================== */
-
 @Composable
-private fun ProcessesTab(
-    s: AppStrings,
-    rootInfo: RootInfo,
-    processes: List<ProcessEntry>,
-    systemBpfPins: List<String>,
-    onRefresh: () -> Unit
-) {
-    var showBpfPins by remember { mutableStateOf(false) }
+private fun ExpandableServerCard(s: AppStrings, srv: ServerSummary) {
+    var expanded by remember(srv.key) { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(14.dp)
+    CalmCard(
+        modifier = Modifier.clickable { expanded = !expanded },
+        borderColor = if (expanded) AccentCyan.copy(alpha = 0.45f) else BorderSubtle
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !showBpfPins,
-                    onClick = { showBpfPins = false },
-                    label = { Text("${s.processesChip} (${processes.size})", fontSize = 12.sp) }
+            Text(srv.intel.flag, fontSize = 22.sp)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = srv.displayHost,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                FilterChip(
-                    selected = showBpfPins,
-                    onClick = { showBpfPins = true },
-                    label = { Text("/sys/fs/bpf (${systemBpfPins.size})", fontSize = 12.sp) }
+                Text(
+                    text = buildString {
+                        if (srv.intel.org.isNotBlank()) append("${srv.intel.org} · ")
+                        append(srv.intel.country.ifBlank { s.resolvingLabel })
+                    },
+                    fontSize = 11.sp,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            OutlinedButton(
-                onClick = onRefresh,
-                enabled = rootInfo.granted,
-                border = BorderStroke(1.dp, BorderSubtle),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text(s.refreshBtn, fontSize = 12.sp, color = TextPrimary)
-            }
+            Spacer(Modifier.width(8.dp))
+            StatusPill(
+                text = "${srv.protocol} :${srv.port}",
+                color = if (srv.protocol == "DNS") AccentViolet else if (srv.protocol == "UDP") AccentAmber else AccentCyan
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("${srv.hitCount}×", fontFamily = MonoFont, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AccentEmerald)
         }
 
-        Spacer(Modifier.height(10.dp))
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                HorizontalDivider(color = BorderSubtle)
+                Spacer(Modifier.height(4.dp))
+                DetailRow("IP", "${srv.ip}:${srv.port}")
+                if (srv.intel.hostname.isNotBlank()) DetailRow("rDNS", srv.intel.hostname)
+                if (srv.intel.city.isNotBlank()) DetailRow("Location", "${srv.intel.city}, ${srv.intel.country}")
+                if (srv.intel.org.isNotBlank()) DetailRow("Org / ISP", srv.intel.org)
+                if (srv.lastState.isNotBlank()) DetailRow("TCP State", srv.lastState)
+                if (srv.bytes > 0) DetailRow("UDP Bytes", "${srv.bytes} B")
+                DetailRow("Last Seen", srv.lastSeen)
+                if (srv.apps.isNotEmpty()) DetailRow("App", srv.apps.joinToString(", "))
+            }
+        }
+    }
+}
 
-        if (!rootInfo.granted) {
-            Text(s.rootNeededForProc, color = TextSecondary)
-        } else if (!showBpfPins) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(processes, key = { it.pid }) { p ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = p.appLabel,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${p.name} · PID ${p.pid} · UID ${p.uid}",
-                                    fontFamily = MonoFont,
-                                    fontSize = 10.sp,
-                                    color = TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
+@Composable
+private fun DetailsSubView(s: AppStrings, events: List<EbpfEvent>, onClear: () -> Unit) {
+    var showRaw by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
+    val fileEvents = remember(events) {
+        events.filter { it.type == EbpfEventType.OPENAT || it.type == EbpfEventType.EXEC }
+            .distinctBy { "${it.type}:${it.path}" }
+            .take(50)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // File & Process access accordion
+        CalmCard(modifier = Modifier.clickable { showFiles = !showFiles }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${s.filesAndExecsTitle} (${fileEvents.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+                Text(if (showFiles) "▲" else "▼", fontSize = 12.sp, color = TextSecondary)
+            }
+            AnimatedVisibility(visible = showFiles) {
+                Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    HorizontalDivider(color = BorderSubtle)
+                    if (fileEvents.isEmpty()) {
+                        Text(s.noFilesCaptured, fontSize = 12.sp, color = TextSecondary)
+                    } else {
+                        fileEvents.forEach { ev ->
                             Text(
-                                text = "${p.rssKb / 1024} MB",
+                                text = "[${ev.type.badge}] ${ev.path}",
                                 fontFamily = MonoFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = AccentCyan
+                                fontSize = 11.sp,
+                                color = if (ev.type == EbpfEventType.EXEC) AccentAmber else TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
-        } else {
-            PanelCard {
-                Text(s.bpfPinsTitle, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                Text(s.bpfPinsDesc, fontSize = 11.sp, color = TextSecondary)
-                Spacer(Modifier.height(8.dp))
-                HorizontalDivider(color = BorderSubtle)
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(systemBpfPins) { pin ->
-                        val col = when {
-                            pin.startsWith("prog_") -> AccentEmerald
-                            pin.startsWith("map_") -> AccentCyan
-                            else -> AccentAmber
+        }
+
+        // Raw event log accordion (collapsed by default!)
+        CalmCard(modifier = Modifier.clickable { showRaw = !showRaw }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("${s.showRawLogsLabel} (${events.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
+                Text(if (showRaw) "▲" else "▼", fontSize = 12.sp, color = TextSecondary)
+            }
+            AnimatedVisibility(visible = showRaw) {
+                Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    HorizontalDivider(color = BorderSubtle)
+                    events.take(40).forEach { ev ->
+                        val targetStr = when (ev.type) {
+                            EbpfEventType.DNS -> ev.domain.ifBlank { "${ev.daddr}:53" }
+                            EbpfEventType.NET_TCP, EbpfEventType.NET_UDP -> "${ev.daddr}:${ev.dport} ${ev.newstate}"
+                            else -> ev.path
                         }
-                        Text(pin, fontFamily = MonoFont, fontSize = 11.sp, color = col)
+                        Text(
+                            text = "${ev.wallTime} [${ev.type.badge}] ${ev.comm}: $targetStr",
+                            fontFamily = MonoFont,
+                            fontSize = 10.sp,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = onClear,
+            modifier = Modifier.fillMaxWidth(),
+            border = BorderStroke(1.dp, BorderSubtle)
+        ) {
+            Text(s.clearBtn, color = TextSecondary)
+        }
+    }
+}
+
+/* ==================== TAB 3: CALM EXPANDABLE DEVICE HEALTH ==================== */
+
+@Composable
+private fun DeviceHealthTab(
+    s: AppStrings,
+    rootInfo: RootInfo,
+    snapshot: TelemetrySnapshot,
+    bpfPins: List<String>,
+    onCheckRoot: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    var expandCpu by remember { mutableStateOf(false) }
+    var expandThermal by remember { mutableStateOf(false) }
+    var expandBpf by remember { mutableStateOf(false) }
+
+    val avgMhz = if (snapshot.cpus.isNotEmpty()) snapshot.cpus.map { it.curMhz }.average().toInt() else 0
+    val peakTemp = snapshot.thermals.maxOfOrNull { it.tempC } ?: 0f
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(s.deviceOverviewTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                OutlinedButton(
+                    onClick = if (rootInfo.granted) onRefresh else onCheckRoot,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(if (rootInfo.granted) s.refreshBtn else s.checkRootBtn, fontSize = 12.sp, color = TextPrimary)
+                }
+            }
+        }
+
+        // Kernel & Root Card
+        item {
+            CalmCard(borderColor = if (rootInfo.granted) AccentEmerald.copy(alpha = 0.4f) else AccentAmber.copy(alpha = 0.5f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(s.kernelCardTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                    StatusPill(
+                        text = if (rootInfo.granted) s.rootReadyShort else s.rootNeededShort,
+                        color = if (rootInfo.granted) AccentEmerald else AccentAmber
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (rootInfo.granted) "Linux ${rootInfo.kernelVersion}" else s.rootBannerBody,
+                    fontFamily = MonoFont,
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+                if (rootInfo.granted) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "${s.uptimeLabel}: ${formatUptime(snapshot.uptimeSec, s)} · BTF: ${if (rootInfo.btfAvailable) "ON" else "OFF"} · SELinux: ${rootInfo.selinuxMode}",
+                        fontFamily = MonoFont,
+                        fontSize = 11.sp,
+                        color = AccentCyan
+                    )
+                }
+            }
+        }
+
+        if (rootInfo.granted) {
+            // Battery & RAM side by side
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CalmCard(modifier = Modifier.weight(1f)) {
+                        Text(s.batteryCardTitle, fontSize = 12.sp, color = TextSecondary)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (snapshot.battery.capacityPct >= 0) "${snapshot.battery.capacityPct}%" else "-",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentEmerald
+                        )
+                        Text(
+                            text = "${snapshot.battery.status} · ${String.format(Locale.US, "%.1f°C", snapshot.battery.tempC)}",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        DetailRow(s.voltageLabel, "${snapshot.battery.voltageMv} mV")
+                        DetailRow(s.currentLabel, "${snapshot.battery.currentMa} mA")
+                    }
+
+                    CalmCard(modifier = Modifier.weight(1f)) {
+                        Text(s.memoryCardTitle, fontSize = 12.sp, color = TextSecondary)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = String.format(Locale.US, "%.1f GB", snapshot.memory.usedMb / 1024f),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentCyan
+                        )
+                        Text(
+                            text = "/ ${String.format(Locale.US, "%.1f GB", snapshot.memory.totalMb / 1024f)}",
+                            fontSize = 11.sp,
+                            color = TextSecondary
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { snapshot.memory.usedRatio },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                            color = AccentCyan,
+                            trackColor = BgDark
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        DetailRow(s.availableLabel, "${snapshot.memory.availableMb} MB")
+                    }
+                }
+            }
+
+            // Expandable CPU Card (collapsed by default!)
+            item {
+                CalmCard(modifier = Modifier.clickable { expandCpu = !expandCpu }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(s.cpuCardTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                            Text("Avg $avgMhz MHz · ${snapshot.cpus.size} cores", fontFamily = MonoFont, fontSize = 11.sp, color = AccentEmerald)
+                        }
+                        Text(if (expandCpu) s.hideDetails else s.tapForDetails, fontSize = 11.sp, color = TextSecondary)
+                    }
+                    AnimatedVisibility(visible = expandCpu) {
+                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HorizontalDivider(color = BorderSubtle)
+                            snapshot.cpus.forEach { core ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("CPU${core.coreId}", fontFamily = MonoFont, fontSize = 11.sp, color = TextSecondary, modifier = Modifier.width(38.dp))
+                                    LinearProgressIndicator(
+                                        progress = { core.ratio },
+                                        modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                        color = if (core.maxMhz >= 2300) AccentAmber else AccentEmerald,
+                                        trackColor = BgDark
+                                    )
+                                    Text("${core.curMhz} MHz", fontFamily = MonoFont, fontSize = 11.sp, color = TextPrimary, modifier = Modifier.width(64.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable Thermal Card (collapsed by default!)
+            item {
+                CalmCard(modifier = Modifier.clickable { expandThermal = !expandThermal }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(s.thermalCardTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                            Text(
+                                text = "Peak ${String.format(Locale.US, "%.1f°C", peakTemp)} · ${snapshot.thermals.size} sensors",
+                                fontFamily = MonoFont,
+                                fontSize = 11.sp,
+                                color = if (peakTemp >= 50f) AccentRose else AccentAmber
+                            )
+                        }
+                        Text(if (expandThermal) s.hideDetails else s.tapForDetails, fontSize = 11.sp, color = TextSecondary)
+                    }
+                    AnimatedVisibility(visible = expandThermal) {
+                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            HorizontalDivider(color = BorderSubtle)
+                            snapshot.thermals.forEach { t ->
+                                DetailRow(t.name, String.format(Locale.US, "%.1f °C", t.tempC))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable System eBPF Objects (collapsed by default!)
+            item {
+                CalmCard(modifier = Modifier.clickable { expandBpf = !expandBpf }) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(s.bpfObjectsTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                            Text("${bpfPins.size} objects loaded", fontFamily = MonoFont, fontSize = 11.sp, color = AccentViolet)
+                        }
+                        Text(if (expandBpf) s.hideDetails else s.tapForDetails, fontSize = 11.sp, color = TextSecondary)
+                    }
+                    AnimatedVisibility(visible = expandBpf) {
+                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            HorizontalDivider(color = BorderSubtle)
+                            bpfPins.take(40).forEach { pin ->
+                                Text(pin, fontFamily = MonoFont, fontSize = 10.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
                 }
             }
@@ -1397,10 +1319,10 @@ private fun ProcessesTab(
     }
 }
 
-/* ==================== SHARED COMPONENTS ==================== */
+/* ==================== SHARED CALM COMPONENTS ==================== */
 
 @Composable
-private fun PanelCard(
+private fun CalmCard(
     modifier: Modifier = Modifier,
     borderColor: Color = BorderSubtle,
     content: @Composable () -> Unit
@@ -1409,11 +1331,49 @@ private fun PanelCard(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(14.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             content()
         }
+    }
+}
+
+@Composable
+private fun AppIconBox(icon: ImageBitmap?, fallbackLetter: String) {
+    if (icon != null) {
+        Image(
+            bitmap = icon,
+            contentDescription = null,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(SurfaceElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(fallbackLetter, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentCyan)
+        }
+    }
+}
+
+@Composable
+private fun CalmStatTile(value: String, label: String, color: Color, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(SurfaceElevated)
+            .padding(vertical = 10.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(value, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = color)
+        Spacer(Modifier.height(2.dp))
+        Text(label, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1437,36 +1397,7 @@ private fun StatusPill(text: String, color: Color, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun KpiChip(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(SurfaceElevated)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(value, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = color)
-        Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 10.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun LegendDot(label: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
-        Spacer(Modifier.width(5.dp))
-        Text(label, fontSize = 11.sp, color = TextSecondary)
-    }
-}
-
-@Composable
-private fun MiniCount(label: String, count: Int, color: Color) {
-    Text("$label:$count", fontFamily = MonoFont, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = color)
-}
-
-@Composable
-private fun MetricLine(label: String, value: String) {
+private fun DetailRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1474,7 +1405,15 @@ private fun MetricLine(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(label, fontSize = 11.sp, color = TextSecondary)
-        Text(value, fontFamily = MonoFont, fontSize = 11.sp, color = TextPrimary)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            fontFamily = MonoFont,
+            fontSize = 11.sp,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1485,10 +1424,4 @@ private fun formatUptime(sec: Long, s: AppStrings): String {
     val mins = (sec % 3600) / 60
     return if (days > 0) "${days}${s.dayShort} ${hrs}${s.hourShort} ${mins}${s.minShort}"
     else "${hrs}${s.hourShort} ${mins}${s.minShort}"
-}
-
-private fun formatBytes(bytes: Long): String = when {
-    bytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576f)
-    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
-    else -> "${bytes} B"
 }

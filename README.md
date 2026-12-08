@@ -1,6 +1,13 @@
 # KernelSight
 
-**Read-only Android Root eBPF Inspector & Hardware Telemetry** built with Jetpack Compose (Material 3) and a zero-dependency Linux GKI 6.6 ARM64 eBPF engine (`BPF_MAP_TYPE_RINGBUF`).
+**Calm, read-only Android Root eBPF App Inspector & Device Monitor** built with Jetpack Compose (Material 3) and a zero-dependency Linux GKI 6.6 ARM64 eBPF engine (`BPF_MAP_TYPE_RINGBUF`).
+
+## Highlights (v4.0)
+- **Pick an App → Listen & Open:** Choose any installed app (with real icons), tap **Listen & Open App**, and use it normally while a lightweight **Foreground Service** listens quietly in the background using kernel-level `--uid` eBPF filtering (zero cross-app noise).
+- **Countries, Companies & Servers:** Deduplicated, expandable cards with IP → Country Flag + City + Organization/ISP (`ipwho.is`) + Reverse DNS (`PTR`).
+- **Progressive Disclosure UI:** Clean summary numbers up front (`Countries · Servers · Requests`); raw event streams, file/process access, CPU core bars, thermal sensors, and `/sys/fs/bpf` objects stay collapsed until you tap to expand.
+- **Multi-Language:** English (default), Turkish (`TR`), and Spanish (`ES`) with instant live switching.
+- **JSON Export:** Export structured session reports (`metadata`, `countries`, `servers`, `events`) via Android SAF.
 
 ## Architecture
 - **`ebpf-engine/`**:
@@ -8,10 +15,7 @@
   - `rmx_ebpf_monitor.c` — Zero-dependency ARM64 ELF64 loader & `mmap` ring-buffer consumer streaming NDJSON over `stdout`. Closing FDs automatically detaches and unloads all eBPF programs from the kernel.
   - `build_ebpf.py` — Compiles the eBPF ELF object and ARM64 userspace binary (`librmx_ebpf_monitor.so`).
 - **`app/`**:
-  - Kotlin + Jetpack Compose + Material 3 Android app (`minSdk 33`, `arm64-v8a`).
-  - Uses KernelSU / Magisk `su` strictly in **read-only** mode (never writes to `/system`, `/vendor`, or block devices).
-  - Multi-language UI: **English** (default), **Turkish**, and **Spanish**.
-  - Live `sysfs`/`procfs` telemetry, per-app live traffic analytics, and SAF JSON log export.
+  - Kotlin + Jetpack Compose + Material 3 (`minSdk 33`, `arm64-v8a`), strictly **read-only** over KernelSU / Magisk `su`.
 
 ## Build
 ```bash

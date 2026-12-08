@@ -3,20 +3,23 @@ package dev.husoelrey.kernelsight.ui
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import dev.husoelrey.kernelsight.data.AppTrafficStat
 import dev.husoelrey.kernelsight.data.AppUidResolver
-import dev.husoelrey.kernelsight.data.EbpfEngine
 import dev.husoelrey.kernelsight.data.EbpfEvent
-import dev.husoelrey.kernelsight.data.EbpfEventType
 import dev.husoelrey.kernelsight.data.EbpfStatus
+import dev.husoelrey.kernelsight.data.InstalledApp
+import dev.husoelrey.kernelsight.data.InstalledAppsRepo
 import dev.husoelrey.kernelsight.data.LogExporter
-import dev.husoelrey.kernelsight.data.ProcessEntry
-import dev.husoelrey.kernelsight.data.RateSample
 import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.TelemetryCollector
 import dev.husoelrey.kernelsight.data.TelemetrySnapshot
+import dev.husoelrey.kernelsight.service.CountrySummary
+import dev.husoelrey.kernelsight.service.MonitorService
+import dev.husoelrey.kernelsight.service.MonitorSession
+import dev.husoelrey.kernelsight.service.ServerSummary
+import dev.husoelrey.kernelsight.service.TargetSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,21 +32,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class EbpfFilter(val mask: Int) {
-    ALL(15),
-    DNS(8),
-    UDP(8),
-    TCP(4),
-    EXEC(2),
-    OPEN(1)
-}
-
 class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
 
     private val prefs = app.getSharedPreferences("kernelsight_prefs", Context.MODE_PRIVATE)
     private val uidResolver = AppUidResolver(app)
     private val collector = TelemetryCollector(app, uidResolver)
-    private val ebpfEngine = EbpfEngine(collector.getMonitorBinaryPath(), uidResolver, viewModelScope)
+    private val appsRepo = InstalledAppsRepo(app)
+
+    init {
+        MonitorSession.ensureInit(app)
+    }
 
     private val _language = MutableStateFlow(
         AppLanguage.fromCode(prefs.getString("app_lang", AppLanguage.EN.code))
@@ -53,68 +51,52 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
     private val _rootInfo = MutableStateFlow(RootInfo())
     val rootInfo: StateFlow<RootInfo> = _rootInfo.asStateFlow()
 
+    private val _allApps = MutableStateFlow<List<InstalledApp>>(emptyList())
+    private val _appsLoading = MutableStateFlow(true)
+    val appsLoading: StateFlow<Boolean> = _appsLoading.asStateFlow()
+
+    private val _appSearch = MutableStateFlow("")
+    val appSearch: StateFlow<String> = _appSearch.asStateFlow()
+
+    private val _showSystemApps = MutableStateFlow(false)
+    val showSystemApps: StateFlow<Boolean> = _showSystemApps.asStateFlow()
+
+    val visibleApps: StateFlow<List<InstalledApp>> = combine(
+        _allApps,
+        _appSearch,
+        _showSystemApps
+    ) { apps, query, showSys ->
+        val q = query.trim().lowercase()
+        apps.filter { a ->
+            val sysOk = showSys || (!a.isSystem && a.hasLauncher)
+            if (!sysOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            a.label.lowercase().contains(q) || a.packageName.lowercase().contains(q)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Shared session flows backed by Foreground Service
+    val targetSession: StateFlow<TargetSession> = MonitorSession.target
+    val ebpfStatus: StateFlow<EbpfStatus> = MonitorSession.status
+    val events: StateFlow<List<EbpfEvent>> = MonitorSession.events
+    val servers: StateFlow<List<ServerSummary>> = MonitorSession.servers
+    val countries: StateFlow<List<CountrySummary>> = MonitorSession.countries
+
+    // Calm telemetry (refreshes slowly only when Device tab is active or refreshed manually)
     private val _telemetry = MutableStateFlow(TelemetrySnapshot())
     val telemetry: StateFlow<TelemetrySnapshot> = _telemetry.asStateFlow()
-
-    private val _autoRefresh = MutableStateFlow(true)
-    val autoRefresh: StateFlow<Boolean> = _autoRefresh.asStateFlow()
-
-    private val _processes = MutableStateFlow<List<ProcessEntry>>(emptyList())
-    val processes: StateFlow<List<ProcessEntry>> = _processes.asStateFlow()
 
     private val _systemBpfPins = MutableStateFlow<List<String>>(emptyList())
     val systemBpfPins: StateFlow<List<String>> = _systemBpfPins.asStateFlow()
 
-    private val _ebpfFilter = MutableStateFlow(EbpfFilter.ALL)
-    val ebpfFilter: StateFlow<EbpfFilter> = _ebpfFilter.asStateFlow()
-
-    private val _hideNoisyPaths = MutableStateFlow(true)
-    val hideNoisyPaths: StateFlow<Boolean> = _hideNoisyPaths.asStateFlow()
-
-    private val _ebpfQuery = MutableStateFlow("")
-    val ebpfQuery: StateFlow<String> = _ebpfQuery.asStateFlow()
-
     private val _exportBanner = MutableStateFlow<String?>(null)
     val exportBanner: StateFlow<String?> = _exportBanner.asStateFlow()
-
-    val ebpfStatus: StateFlow<EbpfStatus> = ebpfEngine.status
-    val appStats: StateFlow<List<AppTrafficStat>> = ebpfEngine.appStats
-    val rateHistory: StateFlow<List<RateSample>> = ebpfEngine.rateHistory
-
-    val filteredEvents: StateFlow<List<EbpfEvent>> = combine(
-        ebpfEngine.events,
-        _ebpfFilter,
-        _ebpfQuery
-    ) { events, filter, query ->
-        val q = query.trim().lowercase()
-        events.filter { ev ->
-            val typeOk = when (filter) {
-                EbpfFilter.ALL -> true
-                EbpfFilter.DNS -> ev.type == EbpfEventType.DNS
-                EbpfFilter.UDP -> ev.type == EbpfEventType.NET_UDP || ev.type == EbpfEventType.DNS
-                EbpfFilter.TCP -> ev.type == EbpfEventType.NET_TCP
-                EbpfFilter.EXEC -> ev.type == EbpfEventType.EXEC
-                EbpfFilter.OPEN -> ev.type == EbpfEventType.OPENAT
-            }
-            if (!typeOk) return@filter false
-            if (q.isEmpty()) return@filter true
-            ev.appLabel.lowercase().contains(q) ||
-                ev.packageName.lowercase().contains(q) ||
-                ev.comm.lowercase().contains(q) ||
-                ev.path.lowercase().contains(q) ||
-                ev.domain.lowercase().contains(q) ||
-                ev.daddr.lowercase().contains(q) ||
-                ev.saddr.lowercase().contains(q) ||
-                ev.dport.toString() == q ||
-                ev.pid.toString() == q ||
-                ev.uid.toString() == q
-        }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var telemetryJob: Job? = null
 
     init {
-        refreshRootAndStart()
+        refreshRoot()
+        loadInstalledApps()
     }
 
     fun setLanguage(lang: AppLanguage) {
@@ -122,104 +104,109 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("app_lang", lang.code).apply()
     }
 
-    fun refreshRootAndStart() {
+    fun setAppSearch(q: String) {
+        _appSearch.value = q
+    }
+
+    fun setShowSystemApps(show: Boolean) {
+        _showSystemApps.value = show
+    }
+
+    fun getAppIcon(packageName: String): ImageBitmap? = appsRepo.getIcon(packageName)
+
+    fun refreshRoot() {
         viewModelScope.launch {
             val info = collector.probeRoot()
             _rootInfo.value = info
             if (info.granted) {
-                startTelemetryLoop()
-                refreshProcessesAndBpf()
+                refreshDeviceOnce()
             }
         }
     }
 
-    private fun startTelemetryLoop() {
+    private fun loadInstalledApps() {
+        viewModelScope.launch {
+            _appsLoading.value = true
+            _allApps.value = appsRepo.loadApps()
+            _appsLoading.value = false
+        }
+    }
+
+    fun setDeviceTabVisible(visible: Boolean) {
         telemetryJob?.cancel()
+        if (!visible) return
         telemetryJob = viewModelScope.launch {
             while (isActive) {
-                if (_autoRefresh.value && _rootInfo.value.granted) {
+                if (_rootInfo.value.granted) {
                     _telemetry.value = collector.collectSnapshot()
+                    if (_systemBpfPins.value.isEmpty()) {
+                        _systemBpfPins.value = collector.collectSystemBpfPins()
+                    }
                 }
-                delay(1500L)
+                delay(3000L)
             }
         }
     }
 
-    fun toggleAutoRefresh() {
-        _autoRefresh.value = !_autoRefresh.value
-        if (_autoRefresh.value && _rootInfo.value.granted) {
-            viewModelScope.launch {
-                _telemetry.value = collector.collectSnapshot()
-            }
-        }
-    }
-
-    fun refreshProcessesAndBpf() {
+    fun refreshDeviceOnce() {
         if (!_rootInfo.value.granted) return
         viewModelScope.launch {
-            _processes.value = collector.collectProcesses()
+            _telemetry.value = collector.collectSnapshot()
             _systemBpfPins.value = collector.collectSystemBpfPins()
         }
     }
 
-    fun setEbpfFilter(filter: EbpfFilter) {
-        _ebpfFilter.value = filter
-    }
-
-    fun setHideNoisyPaths(hide: Boolean) {
-        _hideNoisyPaths.value = hide
-    }
-
-    fun setEbpfQuery(q: String) {
-        _ebpfQuery.value = q
-    }
-
-    fun toggleEbpfMonitor() {
-        if (ebpfEngine.status.value.running) {
-            ebpfEngine.stop()
-        } else {
-            // Capture all enabled categories (mask=15 when ALL so live traffic charts stay rich!)
-            val mask = _ebpfFilter.value.mask
-            ebpfEngine.start(mask = mask, hideNoisyPaths = _hideNoisyPaths.value)
+    fun startInspecting(app: InstalledApp?, includeFiles: Boolean, launchTarget: Boolean) {
+        val ctx = getApplication<Application>()
+        _exportBanner.value = null
+        MonitorSession.startCapture(ctx, app, includeFiles)
+        MonitorService.start(ctx)
+        if (launchTarget && app != null) {
+            appsRepo.launchApp(app.packageName)
         }
     }
 
-    fun clearEbpfEvents() {
-        ebpfEngine.clearEvents()
+    fun resumeLastSession() {
+        val t = targetSession.value
+        startInspecting(t.app, t.includeFiles, launchTarget = false)
+    }
+
+    fun openTargetApp() {
+        targetSession.value.app?.let { appsRepo.launchApp(it.packageName) }
+    }
+
+    fun stopInspecting() {
+        MonitorSession.stopCapture()
+        MonitorService.stop(getApplication())
+    }
+
+    fun clearSession() {
+        MonitorSession.clearSession()
         _exportBanner.value = null
     }
 
-    fun exportLogsToUri(uri: Uri) {
-        val strings = stringsFor(_language.value)
-        val snapshotEvents = filteredEvents.value.ifEmpty { ebpfEngine.events.value }
-        val snapshotStats = appStats.value
+    fun suggestedExportFileName(): String = LogExporter.suggestedFileName(targetSession.value)
 
-        if (snapshotEvents.isEmpty()) {
-            _exportBanner.value = strings.exportNoEvents
+    fun exportLogsToUri(uri: Uri) {
+        val s = stringsFor(_language.value)
+        val evs = events.value
+        val srvs = servers.value
+        val cnts = countries.value
+        if (evs.isEmpty() && srvs.isEmpty()) {
+            _exportBanner.value = s.exportEmpty
             return
         }
-
         viewModelScope.launch(Dispatchers.IO) {
-            val json = LogExporter.buildJsonString(_rootInfo.value, snapshotEvents, snapshotStats)
-            val result = LogExporter.writeToUri(getApplication(), uri, json)
-            _exportBanner.value = result.fold(
-                onSuccess = { bytes ->
-                    strings.exportSuccessFmt(snapshotEvents.size, (bytes / 1024).coerceAtLeast(1))
-                },
-                onFailure = { err ->
-                    strings.exportFailFmt(err.message ?: "unknown")
-                }
+            val json = LogExporter.buildJsonString(_rootInfo.value, targetSession.value, cnts, srvs, evs)
+            val res = LogExporter.writeToUri(getApplication(), uri, json)
+            _exportBanner.value = res.fold(
+                onSuccess = { bytes -> s.exportSuccessFmt(evs.size, (bytes / 1024).coerceAtLeast(1)) },
+                onFailure = { err -> s.exportFailFmt(err.message ?: "unknown") }
             )
         }
     }
 
     fun dismissExportBanner() {
         _exportBanner.value = null
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        telemetryJob?.cancel()
-        ebpfEngine.stop()
     }
 }
