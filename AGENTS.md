@@ -1,0 +1,31 @@
+# AGENTS.md — KernelSight (kısa reçete)
+
+Bu klasör **kendi git reposudur** (`origin` = `github.com/husoelrey/kernelsight`, private, dal `main`). Üst klasördeki `..\AGENTS.md` kırmızı çizgileri aynen geçerli: telefonda `/system`, `/vendor`, disk bölümlerine yazma yok; `reboot`/Soft Reboot için onay al. Uygulama root (KernelSU `su`) ile çalışır, sistem dosyası değiştirmez.
+
+## Build
+```powershell
+# Gerekirse eBPF motorlarını yeniden derle (Android NDK 30.0.14904198, yol build_*.py içinde)
+python ebpf-engine\build_ebpf.py
+python ebpf-engine\build_guard.py
+python ebpf-engine\build_limiter.py
+# APK: JDK 21 gerekir (kurulu: C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot).
+# Sistemdeki varsayılan `java` 1.8 olduğu için önce JAVA_HOME'u ayarla; tools\jdk-25 Ghidra içindir.
+$env:JAVA_HOME='C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot'
+.\gradlew.bat assembleDebug
+```
+Çıktı: `app\build\outputs\apk\debug\app-debug.apk`. `*.apk`, `*.o`, `*_obj.h`, `*.so` ve `local.properties` `.gitignore`'da; commit'leme.
+
+## Deploy (telefon)
+```powershell
+adb devices -l; adb shell "su -c id"      # root doğrula (uid=0)
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+Paket: `dev.husoelrey.kernelsight`. Telefonda sorun olursa Guard kuralları `iptables`/`ip6tables` (`CONNMARK 0x7ff00000`) ve `ifb0` + `tc tbf` ile uygulanır; servisi durdurmak kuralları temizler.
+
+## Tag / yayın
+```powershell
+git add -A; git commit -m "feat: ..."
+git tag vX.Y                 # son etiket: v5.4
+git push origin main --tags
+```
+Mesaj stili: `feat:` / `fix:` / `perf:`. Sürüm numarası değişince `app\build.gradle.kts` içindeki `versionName` ile README başlığını da güncelle (şu an `versionName = "5.0"`, son etiket `v5.4`: tutarsız).
