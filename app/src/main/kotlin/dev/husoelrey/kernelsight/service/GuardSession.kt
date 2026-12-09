@@ -23,19 +23,27 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 
 /**
- * Per-app Background Internet Blocker & Foreground Download Speed Limiter.
+ * Per-app Background Internet Blocker & Exact-Byte eBPF Foreground Speed Limiter.
  *
- * Uses isolated iptables/ip6tables chains (KS_GUARD_OUT / KS_GUARD_IN) with:
- *   - `-m owner --uid-owner <UID>` for exact per-app matching
- *   - Masked CONNMARK on unused upper bits `0x7ff00000` (zero collision with Android netd `0x000fffff`
- *     or wakeupctrl `0x80000000`) so inbound download flows map cleanly back to the owning app
- *   - `-m hashlimit --hashlimit-above <K>kb/s --hashlimit-burst <K>kb` for smooth kernel download pacing
- *   - Clean atomic teardown removing all hooks and chains on Stop
+ * Combines:
+ *   1. Isolated iptables/ip6tables chains (KS_GUARD_OUT / KS_GUARD_IN) using `-m owner` +
+ *      masked upper CONNMARK bits `0x7ff00000` (zero collision with Android netd `0x000fffff`).
+ *   2. Pinned BPF_PROG_TYPE_SOCKET_FILTER (`/sys/fs/bpf/ks_limiter` via `librmx_xt_limiter.so`)
+ *      referenced by `iptables/ip6tables -m bpf --object-pinned`:
+ *      - Reads exact `skb->len` (accurate even on MediaTek 5KB-32KB GRO coalesced packets!)
+ *      - Single shared token bucket across BOTH IPv4 and IPv6 (no 2x dual-stack leak)
+ *      - Tight 64 KB burst so fast scrolling never spikes to 2x!
+ *   3. Reliable Realme UI 6 / Android 15 foreground watcher (`dumpsys window | grep mFocusedApp`).
  */
 object GuardSession {
+    private const val PIN_PATH = "/sys/fs/bpf/ks_limiter"
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val applyMutex = Mutex()
 
@@ -44,6 +52,7 @@ object GuardSession {
     private lateinit var appCtx: Context
     private lateinit var prefs: SharedPreferences
     private lateinit var uidResolver: AppUidResolver
+    private lateinit var limiterBinPath: String
 
     private val _rules = MutableStateFlow<List<AppGuardRule>>(emptyList())
     val rules: StateFlow<List<AppGuardRule>> = _rules.asStateFlow()
@@ -54,11 +63,16 @@ object GuardSession {
     private val _liveStats = MutableStateFlow<Map<Int, AppGuardLiveStat>>(emptyMap())
     val liveStats: StateFlow<Map<Int, AppGuardLiveStat>> = _liveStats.asStateFlow()
 
-    // Cumulative counters persisted across chain reloads when foreground app switches
     private val basePassed = HashMap<Int, Long>()
     private val baseDroppedBg = HashMap<Int, Long>()
     private val baseThrottled = HashMap<Int, Long>()
     private val lastSnapPassed = HashMap<Int, Long>()
+
+    private var limiterProc: Process? = null
+    private var limiterWriter: BufferedWriter? = null
+    private var limiterJob: Job? = null
+    @Volatile
+    private var limiterReady = false
 
     private var fgWatcherProc: Process? = null
     private var fgWatcherJob: Job? = null
@@ -75,6 +89,7 @@ object GuardSession {
             appCtx = context.applicationContext
             prefs = appCtx.getSharedPreferences("kernelsight_guard_prefs", Context.MODE_PRIVATE)
             uidResolver = AppUidResolver(appCtx)
+            limiterBinPath = File(appCtx.applicationInfo.nativeLibraryDir, "librmx_xt_limiter.so").absolutePath
             _rules.value = loadRulesFromPrefs()
             initialized = true
         }
@@ -107,8 +122,13 @@ object GuardSession {
         _status.value = GuardRuntimeStatus(active = true, ready = false)
 
         scope.launch {
+            // 1. Start pinned eBPF exact-byte token bucket daemon
+            val bpfOk = startXtLimiterDaemon()
+
+            // 2. Initialize isolated iptables/ip6tables chains
             val initRes = RootShell.execRoot(buildInitChainsScript(), timeoutSec = 6L)
             if (initRes.exitCode != 0) {
+                stopXtLimiterDaemon()
                 _status.value = GuardRuntimeStatus(
                     active = false,
                     ready = false,
@@ -117,7 +137,6 @@ object GuardSession {
                 return@launch
             }
 
-            // Detect current foreground app immediately
             val initialFg = detectForegroundUidOnce()
             val fgLabel = if (initialFg > 0) uidResolver.resolve(initialFg).label else ""
             _status.update {
@@ -126,7 +145,7 @@ object GuardSession {
                     ready = true,
                     foregroundUid = initialFg,
                     foregroundAppLabel = fgLabel,
-                    error = null
+                    error = if (!bpfOk) "Using hashlimit fallback (xt_bpf unavailable)" else null
                 )
             }
 
@@ -145,6 +164,7 @@ object GuardSession {
             applyMutex.withLock {
                 RootShell.execRoot(buildTeardownScript(), timeoutSec = 6L)
             }
+            stopXtLimiterDaemon()
             basePassed.clear()
             baseDroppedBg.clear()
             baseThrottled.clear()
@@ -154,8 +174,68 @@ object GuardSession {
         }
     }
 
+    private suspend fun startXtLimiterDaemon(): Boolean {
+        stopXtLimiterDaemon()
+        val bin = File(limiterBinPath)
+        if (!bin.exists()) return false
+
+        limiterReady = false
+        try {
+            val proc = ProcessBuilder("su", "-c", "exec \"$limiterBinPath\" --pin $PIN_PATH").start()
+            limiterProc = proc
+            limiterWriter = BufferedWriter(OutputStreamWriter(proc.outputStream))
+
+            limiterJob = scope.launch {
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                        var line: String? = null
+                        while (isActive && br.readLine().also { line = it } != null) {
+                            if (line?.contains("\"ready\"") == true) {
+                                limiterReady = true
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    limiterReady = false
+                }
+            }
+
+            // Wait up to 1.5s for BPF_OBJ_PIN readiness
+            repeat(15) {
+                if (limiterReady) return true
+                delay(100L)
+            }
+            return limiterReady
+        } catch (_: Exception) {
+            return false
+        }
+    }
+
+    private fun stopXtLimiterDaemon() {
+        limiterReady = false
+        sendLimiterCmd("QUIT")
+        try { limiterWriter?.close() } catch (_: Exception) {}
+        limiterWriter = null
+        limiterJob?.cancel()
+        limiterJob = null
+        try { limiterProc?.destroy() } catch (_: Exception) {}
+        limiterProc = null
+    }
+
+    @Synchronized
+    private fun sendLimiterCmd(cmd: String) {
+        val w = limiterWriter ?: return
+        try {
+            w.write(cmd)
+            w.newLine()
+            w.flush()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun slotMarkHex(slotIndex: Int): String {
-        val shifted = ((slotIndex and 0x7FF) shl 20)
+        val shifted = ((slotIndex and 0xFF) shl 20)
         return "0x${shifted.toString(16)}/0x7ff00000"
     }
 
@@ -178,13 +258,13 @@ object GuardSession {
           ${'$'}ipt -w -X KS_GUARD_OUT 2>/dev/null || true
           ${'$'}ipt -w -X KS_GUARD_IN 2>/dev/null || true
         done
+        rm -f $PIN_PATH 2>/dev/null || true
     """.trimIndent()
 
     private suspend fun applyRulesToKernel(fgUid: Int) = applyMutex.withLock {
         if (!_status.value.active) return@withLock
         val currentRules = _rules.value
 
-        // Preserve counters before flushing chains
         snapshotCountersIntoBase(currentRules)
 
         val sb = StringBuilder()
@@ -193,40 +273,49 @@ object GuardSession {
         sb.appendLine("  \$ipt -w -F KS_GUARD_IN 2>/dev/null || true")
         sb.appendLine("done")
 
+        val useXtBpf = limiterReady
+
         currentRules.forEachIndexed { idx, r ->
-            val slot = idx + 1
+            val slot = (idx + 1).coerceAtMost(254)
             val mark = slotMarkHex(slot)
             val inFg = (fgUid > 0 && r.uid == fgUid)
             val blocked = r.blockAlways || (!inFg && r.blockBackground)
             val rateKb = r.fgLimitKbps.coerceIn(128, 16384)
 
+            if (useXtBpf) {
+                if (!blocked && inFg && r.limitForeground && r.fgLimitKbps > 0) {
+                    // Pace delivered bytes at 88% of target with a tight 64-96KB burst
+                    // so total wire throughput (including QUIC/TCP retransmits) stays strictly <= target!
+                    val effectiveRateBps = (rateKb.toLong() * 1024L * 88L) / 100L
+                    val tightBurst = (effectiveRateBps / 6L).coerceIn(65536L, 131072L)
+                    sendLimiterCmd("SET $slot $effectiveRateBps $tightBurst")
+                } else {
+                    sendLimiterCmd("CLEAR $slot")
+                }
+            }
+
             for (ipt in listOf("iptables", "ip6tables")) {
                 val hlName = if (ipt == "iptables") "ks4_${r.uid}" else "ks6_${r.uid}"
                 if (blocked) {
-                    // Drop outbound + any active inbound connections marked for this app
                     sb.appendLine("$ipt -w -A KS_GUARD_OUT -m owner --uid-owner ${r.uid} -j DROP")
                     sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j DROP")
                 } else {
-                    // Tag outbound flows on upper unused CONNMARK bits (0x7ff00000)
                     sb.appendLine("$ipt -w -A KS_GUARD_OUT -m owner --uid-owner ${r.uid} -j CONNMARK --set-xmark $mark")
                     if (inFg && r.limitForeground && r.fgLimitKbps > 0) {
-                        // Stage 1: Exact byte-rate ceiling (blocks GRO coalesced super-packets)
-                        sb.appendLine(
-                            "$ipt -w -A KS_GUARD_IN -m connmark --mark $mark " +
-                                "-m hashlimit --hashlimit-name $hlName " +
-                                "--hashlimit-above ${rateKb}kb/s --hashlimit-burst ${rateKb}kb " +
-                                "--hashlimit-mode dstip -j DROP"
-                        )
-                        // Stage 2: Tight-burst packet pacer (~35 KB burst instead of 1 full second!)
-                        // Uses conservative 1500 B/pkt so even full-MTU streams stay strictly <= target KB/s
-                        val pps = ((rateKb * 1024L) / 1500L).toInt().coerceIn(60, 9500)
-                        val burstPkts = (pps / 12).coerceIn(16, 60)
-                        sb.appendLine(
-                            "$ipt -w -A KS_GUARD_IN -m connmark --mark $mark " +
-                                "-m limit --limit ${pps}/sec --limit-burst $burstPkts -j RETURN"
-                        )
-                        // Stage 3: Drop anything exceeding tight burst (triggers immediate TCP/QUIC slow-down)
-                        sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j DROP")
+                        if (useXtBpf) {
+                            // Copy slot bits into skb->mark, run shared IPv4+IPv6 exact-byte eBPF token bucket
+                            sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j MARK --set-xmark $mark")
+                            sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -m bpf --object-pinned $PIN_PATH -j DROP")
+                            sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
+                        } else {
+                            sb.appendLine(
+                                "$ipt -w -A KS_GUARD_IN -m connmark --mark $mark " +
+                                    "-m hashlimit --hashlimit-name $hlName " +
+                                    "--hashlimit-above ${rateKb}kb/s --hashlimit-burst ${rateKb}kb " +
+                                    "--hashlimit-mode dstip -j DROP"
+                            )
+                            sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
+                        }
                     } else {
                         sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
                     }
@@ -284,7 +373,7 @@ object GuardSession {
     private suspend fun readKernelCounters(currentRules: List<AppGuardRule>): Map<Int, AppGuardLiveStat> {
         if (currentRules.isEmpty()) return emptyMap()
         val slotToUid = HashMap<Int, Int>(currentRules.size)
-        currentRules.forEachIndexed { idx, r -> slotToUid[idx + 1] = r.uid }
+        currentRules.forEachIndexed { idx, r -> slotToUid[(idx + 1).coerceAtMost(254)] = r.uid }
 
         val res = RootShell.execRoot(
             """
@@ -322,12 +411,12 @@ object GuardSession {
             } else {
                 val markHex = markHexRegex.find(rest)?.groupValues?.get(1) ?: continue
                 val markInt = markHex.toLongOrNull(16) ?: continue
-                val slot = ((markInt ushr 20) and 0x7FFL).toInt()
+                val slot = ((markInt ushr 20) and 0xFFL).toInt()
                 val uid = slotToUid[slot] ?: continue
                 val rule = currentRules.getOrNull(slot - 1)
                 val inFg = (rule != null && _status.value.foregroundUid == uid && !rule.blockAlways)
                 if (target == "DROP") {
-                    if (rest.contains("limit:") || inFg) {
+                    if (rest.contains("bpf") || rest.contains("limit:") || inFg) {
                         accThrottle[uid] = (accThrottle[uid] ?: 0L) + bytes
                     } else {
                         accBgDrop[uid] = (accBgDrop[uid] ?: 0L) + bytes
@@ -352,7 +441,7 @@ object GuardSession {
 
     private suspend fun detectForegroundUidOnce(): Int {
         val res = RootShell.execRoot(
-            "dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'",
+            "dumpsys window 2>/dev/null | grep -m1 -E 'mFocusedApp|mCurrentFocus'",
             timeoutSec = 3L
         )
         val pkg = pkgRegex.find(res.stdout)?.groupValues?.get(1) ?: return 0
@@ -364,8 +453,8 @@ object GuardSession {
         fgWatcherJob = scope.launch {
             val watchCmd = """
                 while true; do
-                  dumpsys activity activities 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity'
-                  sleep 0.9
+                  dumpsys window 2>/dev/null | grep -m1 mFocusedApp || dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
+                  sleep 0.7
                 done
             """.trimIndent()
             try {

@@ -13,7 +13,9 @@
 ebpf-engine/*.o
 ebpf-engine/monitor_bpf_obj.h
 ebpf-engine/guard_bpf_obj.h
+ebpf-engine/ratelimit_bpf_obj.h
 ebpf-engine/rmx_ebpf_monitor_static
 ebpf-engine/rmx_ebpf_guard_static
 ebpf-engine/librmx_ebpf_monitor.so
 ebpf-engine/librmx_ebpf_guard.so
+ebpf-engine/librmx_xt_limiter.so
