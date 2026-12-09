@@ -210,14 +210,23 @@ object GuardSession {
                     // Tag outbound flows on upper unused CONNMARK bits (0x7ff00000)
                     sb.appendLine("$ipt -w -A KS_GUARD_OUT -m owner --uid-owner ${r.uid} -j CONNMARK --set-xmark $mark")
                     if (inFg && r.limitForeground && r.fgLimitKbps > 0) {
-                        // Throttle excess download above configured cap; RETURN counts passed download bytes
+                        // Stage 1: Exact byte-rate ceiling (blocks GRO coalesced super-packets)
                         sb.appendLine(
                             "$ipt -w -A KS_GUARD_IN -m connmark --mark $mark " +
                                 "-m hashlimit --hashlimit-name $hlName " +
                                 "--hashlimit-above ${rateKb}kb/s --hashlimit-burst ${rateKb}kb " +
                                 "--hashlimit-mode dstip -j DROP"
                         )
-                        sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
+                        // Stage 2: Tight-burst packet pacer (~35 KB burst instead of 1 full second!)
+                        // Uses conservative 1500 B/pkt so even full-MTU streams stay strictly <= target KB/s
+                        val pps = ((rateKb * 1024L) / 1500L).toInt().coerceIn(60, 9500)
+                        val burstPkts = (pps / 12).coerceIn(16, 60)
+                        sb.appendLine(
+                            "$ipt -w -A KS_GUARD_IN -m connmark --mark $mark " +
+                                "-m limit --limit ${pps}/sec --limit-burst $burstPkts -j RETURN"
+                        )
+                        // Stage 3: Drop anything exceeding tight burst (triggers immediate TCP/QUIC slow-down)
+                        sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j DROP")
                     } else {
                         sb.appendLine("$ipt -w -A KS_GUARD_IN -m connmark --mark $mark -j RETURN")
                     }
@@ -315,8 +324,10 @@ object GuardSession {
                 val markInt = markHex.toLongOrNull(16) ?: continue
                 val slot = ((markInt ushr 20) and 0x7FFL).toInt()
                 val uid = slotToUid[slot] ?: continue
+                val rule = currentRules.getOrNull(slot - 1)
+                val inFg = (rule != null && _status.value.foregroundUid == uid && !rule.blockAlways)
                 if (target == "DROP") {
-                    if (rest.contains("limit:")) {
+                    if (rest.contains("limit:") || inFg) {
                         accThrottle[uid] = (accThrottle[uid] ?: 0L) + bytes
                     } else {
                         accBgDrop[uid] = (accBgDrop[uid] ?: 0L) + bytes
