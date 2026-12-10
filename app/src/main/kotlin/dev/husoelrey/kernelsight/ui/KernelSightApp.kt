@@ -601,7 +601,7 @@ private fun AppsHomeTab(
                                         GuardBadge(s.guardBadgeAlwaysBlocked, AccentRose)
                                     } else {
                                         if (rule.blockBackground) GuardBadge(s.guardBadgeBgBlocked, AccentAmber)
-                                        if (rule.limitForeground) GuardBadge("≤ ${formatSpeedKbps(rule.fgLimitKbps)}", AccentCyan)
+                                        if (rule.limitForeground) GuardBadge(formatSpeedBadge(s, rule), AccentCyan)
                                     }
                                 }
                             } else {

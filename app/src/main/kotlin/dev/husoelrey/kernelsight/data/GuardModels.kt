@@ -1,5 +1,25 @@
 package dev.husoelrey.kernelsight.data
 
+enum class SpeedLimitScope(val id: String) {
+    MOBILE_ONLY("MOBILE"),
+    BOTH("BOTH"),
+    WIFI_ONLY("WIFI");
+
+    companion object {
+        fun fromId(raw: String?): SpeedLimitScope = when (raw?.uppercase()) {
+            "MOBILE", "MOBILE_ONLY", "CELLULAR" -> MOBILE_ONLY
+            "WIFI", "WIFI_ONLY" -> WIFI_ONLY
+            else -> BOTH
+        }
+    }
+}
+
+enum class ActiveNetworkType {
+    WIFI,
+    CELLULAR,
+    UNKNOWN
+}
+
 data class AppGuardRule(
     val uid: Int,
     val packageName: String,
@@ -7,7 +27,8 @@ data class AppGuardRule(
     val blockBackground: Boolean = true,
     val blockAlways: Boolean = false,
     val limitForeground: Boolean = true,
-    val fgLimitKbps: Int = 1024 // 1024 KB/s = 1 MB/s default
+    val fgLimitKbps: Int = 1024, // 1024 KB/s = 1 MB/s default
+    val limitScope: SpeedLimitScope = SpeedLimitScope.MOBILE_ONLY
 ) {
     fun toKernelFlags(): Int {
         var f = 0
@@ -18,6 +39,12 @@ data class AppGuardRule(
     }
 
     fun toRateBytesPerSec(): Long = if (limitForeground && fgLimitKbps > 0) fgLimitKbps.toLong() * 1024L else 0L
+
+    fun appliesTo(net: ActiveNetworkType): Boolean = when (limitScope) {
+        SpeedLimitScope.BOTH -> true
+        SpeedLimitScope.MOBILE_ONLY -> net != ActiveNetworkType.WIFI
+        SpeedLimitScope.WIFI_ONLY -> net != ActiveNetworkType.CELLULAR
+    }
 }
 
 data class AppGuardLiveStat(
@@ -36,5 +63,6 @@ data class GuardRuntimeStatus(
     val daemonPid: Int = -1,
     val foregroundUid: Int = 0,
     val foregroundAppLabel: String = "",
+    val activeNetwork: ActiveNetworkType = ActiveNetworkType.UNKNOWN,
     val error: String? = null
 )

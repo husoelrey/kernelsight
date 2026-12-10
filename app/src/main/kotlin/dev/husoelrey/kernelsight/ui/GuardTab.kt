@@ -52,10 +52,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.husoelrey.kernelsight.data.ActiveNetworkType
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.RootInfo
+import dev.husoelrey.kernelsight.data.SpeedLimitScope
 import dev.husoelrey.kernelsight.ui.theme.AccentAmber
 import dev.husoelrey.kernelsight.ui.theme.AccentCyan
 import dev.husoelrey.kernelsight.ui.theme.AccentEmerald
@@ -121,8 +123,13 @@ fun GuardTab(
                                 color = if (status.active) AccentEmerald else TextPrimary
                             )
                             if (status.active && status.foregroundAppLabel.isNotBlank()) {
+                                val netTag = when (status.activeNetwork) {
+                                    ActiveNetworkType.WIFI -> " · ${s.guardBadgeWifiShort}"
+                                    ActiveNetworkType.CELLULAR -> " · ${s.guardBadgeMobileShort}"
+                                    ActiveNetworkType.UNKNOWN -> ""
+                                }
                                 Text(
-                                    text = s.guardScreenAppFmt(status.foregroundAppLabel),
+                                    text = "${s.guardScreenAppFmt(status.foregroundAppLabel)}$netTag",
                                     fontSize = 12.sp,
                                     color = AccentCyan
                                 )
@@ -215,6 +222,7 @@ fun GuardTab(
                     stat = stat,
                     isInForeground = isFg,
                     guardActive = status.active,
+                    activeNetwork = status.activeNetwork,
                     onClick = { onEditRule(rule) }
                 )
             }
@@ -240,6 +248,7 @@ private fun GuardRuleCard(
     stat: AppGuardLiveStat?,
     isInForeground: Boolean,
     guardActive: Boolean,
+    activeNetwork: ActiveNetworkType,
     onClick: () -> Unit
 ) {
     Card(
@@ -275,7 +284,7 @@ private fun GuardRuleCard(
                                 GuardBadge(s.guardBadgeBgBlocked, AccentAmber)
                             }
                             if (rule.limitForeground && rule.fgLimitKbps > 0) {
-                                GuardBadge("≤ ${formatSpeedKbps(rule.fgLimitKbps)}", AccentCyan)
+                                GuardBadge(formatSpeedBadge(s, rule), AccentCyan)
                             }
                         }
                     }
@@ -313,19 +322,30 @@ private fun GuardRuleCard(
                 }
             }
 
-            if (guardActive && isInForeground && rule.limitForeground && rule.fgLimitKbps > 0 && stat != null) {
-                val capBps = (rule.fgLimitKbps * 1024L).coerceAtLeast(1L)
-                val ratio = (stat.liveBps.toFloat() / capBps).coerceIn(0f, 1f)
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { ratio },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp)),
-                    color = if (ratio > 0.85f) AccentAmber else AccentEmerald,
-                    trackColor = BgDark
-                )
+            if (guardActive && isInForeground && rule.limitForeground && rule.fgLimitKbps > 0) {
+                if (!rule.appliesTo(activeNetwork)) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (activeNetwork == ActiveNetworkType.WIFI) s.guardBypassedOnWifi else s.guardBypassedOnMobile,
+                        fontFamily = MonoFont,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentEmerald
+                    )
+                } else if (stat != null) {
+                    val capBps = (rule.fgLimitKbps * 1024L).coerceAtLeast(1L)
+                    val ratio = (stat.liveBps.toFloat() / capBps).coerceIn(0f, 1f)
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (ratio > 0.85f) AccentAmber else AccentEmerald,
+                        trackColor = BgDark
+                    )
+                }
             }
         }
     }
@@ -347,6 +367,7 @@ fun GuardRuleDialog(
     var blockAlways by remember(existingRule) { mutableStateOf(existingRule?.blockAlways ?: false) }
     var limitFg by remember(existingRule) { mutableStateOf(existingRule?.limitForeground ?: true) }
     var speedKbps by remember(existingRule) { mutableFloatStateOf((existingRule?.fgLimitKbps ?: 1024).toFloat()) }
+    var limitScope by remember(existingRule) { mutableStateOf(existingRule?.limitScope ?: SpeedLimitScope.MOBILE_ONLY) }
 
     val presets = listOf(256, 512, 1024, 2048, 5120)
 
@@ -445,6 +466,35 @@ fun GuardRuleDialog(
                                 )
                             }
                         }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(s.guardLimitNetLabel, fontSize = 11.sp, color = TextSecondary)
+                        Spacer(Modifier.height(4.dp))
+                        val scopeOptions = listOf(
+                            SpeedLimitScope.MOBILE_ONLY to s.guardNetMobile,
+                            SpeedLimitScope.BOTH to s.guardNetBoth,
+                            SpeedLimitScope.WIFI_ONLY to s.guardNetWifi
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            scopeOptions.forEach { (scopeOpt, scopeLabel) ->
+                                val selected = limitScope == scopeOpt
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { limitScope = scopeOpt },
+                                    label = { Text(scopeLabel, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentEmerald.copy(alpha = 0.22f),
+                                        selectedLabelColor = AccentEmerald,
+                                        labelColor = TextSecondary
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -469,7 +519,8 @@ fun GuardRuleDialog(
                                 blockBackground = blockBg,
                                 blockAlways = blockAlways,
                                 limitForeground = limitFg,
-                                fgLimitKbps = speedKbps.roundToInt()
+                                fgLimitKbps = speedKbps.roundToInt(),
+                                limitScope = limitScope
                             )
                         )
                     },
@@ -568,6 +619,15 @@ fun GuardBadge(text: String, color: Color) {
             color = color,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
+    }
+}
+
+fun formatSpeedBadge(s: AppStrings, rule: AppGuardRule): String {
+    val base = "≤ ${formatSpeedKbps(rule.fgLimitKbps)}"
+    return when (rule.limitScope) {
+        SpeedLimitScope.MOBILE_ONLY -> "$base · ${s.guardBadgeMobileShort}"
+        SpeedLimitScope.WIFI_ONLY -> "$base · ${s.guardBadgeWifiShort}"
+        SpeedLimitScope.BOTH -> base
     }
 }
 

@@ -2,11 +2,16 @@ package dev.husoelrey.kernelsight.service
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import dev.husoelrey.kernelsight.data.ActiveNetworkType
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.AppUidResolver
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.RootShell
+import dev.husoelrey.kernelsight.data.SpeedLimitScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,6 +74,8 @@ object GuardSession {
     private var fgWatcherProc: Process? = null
     private var fgWatcherJob: Job? = null
     private var statsJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var netReapplyJob: Job? = null
 
     private val pkgRegex = Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""")
     private val markHexRegex = Regex("""0x([0-9a-fA-F]+)/0x7ff00000""")
@@ -125,6 +132,7 @@ object GuardSession {
             }
 
             val initialFg = detectForegroundUidOnce()
+            val initialNet = detectActiveNetwork()
             val fgLabel = if (initialFg > 0) uidResolver.resolve(initialFg).label else ""
             _status.update {
                 it.copy(
@@ -132,10 +140,12 @@ object GuardSession {
                     ready = true,
                     foregroundUid = initialFg,
                     foregroundAppLabel = fgLabel,
+                    activeNetwork = initialNet,
                     error = null
                 )
             }
 
+            registerNetworkWatcher()
             applyRulesToKernel(initialFg)
             startForegroundWatcher(initialFg)
             startStatsLoop()
@@ -143,6 +153,7 @@ object GuardSession {
     }
 
     fun stopGuard() {
+        unregisterNetworkWatcher()
         stopForegroundWatcher()
         statsJob?.cancel()
         statsJob = null
@@ -187,16 +198,30 @@ object GuardSession {
         tc qdisc del dev ifb0 root 2>/dev/null || true
     """.trimIndent()
 
-    private fun buildApplyIfbSnippet(rateKb: Int): String {
+    private fun buildApplyIfbSnippet(rateKb: Int, scope: SpeedLimitScope): String {
         val rateKbit = (rateKb.coerceIn(64, 16384) * 8)
         // Burst >= 64KB handles MediaTek GRO super-packets smoothly without drops; 100ms latency gives tight pacing
         val burstKb = (rateKb / 4).coerceIn(64, 192)
+        val targetPattern = when (scope) {
+            SpeedLimitScope.MOBILE_ONLY -> "ccmni*|rmnet*"
+            SpeedLimitScope.WIFI_ONLY -> "wlan*"
+            SpeedLimitScope.BOTH -> "wlan*|ccmni*|rmnet*"
+        }
         return """
             ip link set dev ifb0 up 2>/dev/null || true
             tc qdisc replace dev ifb0 root tbf rate ${rateKbit}kbit burst ${burstKb}kb latency 100ms
+            for dev in $(ip -o link show 2>/dev/null | awk -F': ' '{print ${'$'}2}' | cut -d'@' -f1); do
+              case "${'$'}dev" in
+                $targetPattern)
+                  ;;
+                wlan*|ccmni*|rmnet*)
+                  tc filter del dev "${'$'}dev" ingress pref 50 2>/dev/null || true
+                  ;;
+              esac
+            done
             for dev in $(ip -o link show up 2>/dev/null | awk -F': ' '{print ${'$'}2}' | cut -d'@' -f1); do
               case "${'$'}dev" in
-                wlan*|ccmni*|rmnet*)
+                $targetPattern)
                   tc qdisc add dev "${'$'}dev" clsact 2>/dev/null || true
                   tc filter replace dev "${'$'}dev" ingress pref 50 protocol all u32 match u32 0 0 action mirred egress redirect dev ifb0 2>/dev/null || true
                   ;;
@@ -231,6 +256,11 @@ object GuardSession {
         sb.appendLine("done")
 
         var activeFgLimitKbps = 0
+        var activeFgLimitScope = SpeedLimitScope.BOTH
+        val currentNet = detectActiveNetwork()
+        if (_status.value.activeNetwork != currentNet) {
+            _status.update { it.copy(activeNetwork = currentNet) }
+        }
 
         currentRules.forEachIndexed { idx, r ->
             val slot = (idx + 1).coerceAtMost(254)
@@ -238,8 +268,9 @@ object GuardSession {
             val inFg = (fgUid > 0 && r.uid == fgUid)
             val blocked = r.blockAlways || (!inFg && r.blockBackground)
 
-            if (!blocked && inFg && r.limitForeground && r.fgLimitKbps > 0) {
+            if (!blocked && inFg && r.limitForeground && r.fgLimitKbps > 0 && r.appliesTo(currentNet)) {
                 activeFgLimitKbps = r.fgLimitKbps
+                activeFgLimitScope = r.limitScope
             }
 
             for (ipt in listOf("iptables", "ip6tables")) {
@@ -254,7 +285,7 @@ object GuardSession {
         }
 
         if (activeFgLimitKbps > 0) {
-            sb.appendLine(buildApplyIfbSnippet(activeFgLimitKbps))
+            sb.appendLine(buildApplyIfbSnippet(activeFgLimitKbps, activeFgLimitScope))
         } else {
             sb.appendLine(buildClearIfbSnippet())
         }
@@ -425,6 +456,74 @@ object GuardSession {
         }
     }
 
+    private fun detectActiveNetwork(): ActiveNetworkType {
+        return try {
+            val cm = appCtx.getSystemService(ConnectivityManager::class.java) ?: return ActiveNetworkType.UNKNOWN
+            val active = cm.activeNetwork
+            val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+            if (caps != null) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return ActiveNetworkType.WIFI
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return ActiveNetworkType.CELLULAR
+            }
+            // If activeNetwork is a VPN tunnel without underlying transport tags, inspect validated networks
+            var hasWifi = false
+            var hasCell = false
+            @Suppress("DEPRECATION")
+            for (net in cm.allNetworks) {
+                val c = cm.getNetworkCapabilities(net) ?: continue
+                if (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) hasWifi = true
+                if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) hasCell = true
+            }
+            when {
+                hasWifi -> ActiveNetworkType.WIFI
+                hasCell -> ActiveNetworkType.CELLULAR
+                else -> ActiveNetworkType.UNKNOWN
+            }
+        } catch (_: Exception) {
+            ActiveNetworkType.UNKNOWN
+        }
+    }
+
+    private fun registerNetworkWatcher() {
+        unregisterNetworkWatcher()
+        try {
+            val cm = appCtx.getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = scheduleNetworkReapply()
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = scheduleNetworkReapply()
+                override fun onLost(network: Network) = scheduleNetworkReapply(delayMs = 350L)
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkWatcher() {
+        netReapplyJob?.cancel()
+        netReapplyJob = null
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = appCtx.getSystemService(ConnectivityManager::class.java)
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleNetworkReapply(delayMs: Long = 150L) {
+        if (!_status.value.active) return
+        netReapplyJob?.cancel()
+        netReapplyJob = scope.launch {
+            delay(delayMs)
+            if (!_status.value.active) return@launch
+            val net = detectActiveNetwork()
+            _status.update { it.copy(activeNetwork = net) }
+            applyRulesToKernel(_status.value.foregroundUid)
+        }
+    }
+
     private fun stopForegroundWatcher() {
         fgWatcherJob?.cancel()
         fgWatcherJob = null
@@ -461,7 +560,8 @@ object GuardSession {
                     blockBackground = o.optBoolean("block_bg", true),
                     blockAlways = o.optBoolean("block_always", false),
                     limitForeground = o.optBoolean("limit_fg", true),
-                    fgLimitKbps = o.optInt("fg_kbps", 1024)
+                    fgLimitKbps = o.optInt("fg_kbps", 1024),
+                    limitScope = SpeedLimitScope.fromId(o.optString("limit_scope", "BOTH"))
                 )
             }
             list.sortedBy { it.label.lowercase() }
@@ -481,6 +581,7 @@ object GuardSession {
                 put("block_always", r.blockAlways)
                 put("limit_fg", r.limitForeground)
                 put("fg_kbps", r.fgLimitKbps)
+                put("limit_scope", r.limitScope.id)
             })
         }
         prefs.edit().putString("rules_json", arr.toString()).apply()
