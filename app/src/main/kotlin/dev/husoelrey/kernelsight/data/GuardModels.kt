@@ -20,6 +20,14 @@ enum class ActiveNetworkType {
     UNKNOWN
 }
 
+data class DeviceDownloadLimits(val wifiMbps: Int = 0, val mobileMbps: Int = 0) {
+    val enabled: Boolean get() = wifiMbps > 0 || mobileMbps > 0
+
+    companion object {
+        const val MAX_MBPS = 130
+    }
+}
+
 data class AppGuardRule(
     val uid: Int,
     val packageName: String,

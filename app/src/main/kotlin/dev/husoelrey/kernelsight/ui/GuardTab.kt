@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +32,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -42,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,11 +53,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.husoelrey.kernelsight.data.ActiveNetworkType
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
+import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.SpeedLimitScope
@@ -79,9 +84,11 @@ fun GuardTab(
     rootInfo: RootInfo,
     status: GuardRuntimeStatus,
     rules: List<AppGuardRule>,
+    deviceLimits: DeviceDownloadLimits,
     liveStats: Map<Int, AppGuardLiveStat>,
     iconProvider: (String) -> ImageBitmap?,
     onToggleGuard: (Boolean) -> Unit,
+    onSaveDeviceLimits: (DeviceDownloadLimits) -> Unit,
     onAddRuleClicked: () -> Unit,
     onEditRule: (AppGuardRule) -> Unit,
     onCheckRoot: () -> Unit
@@ -181,6 +188,10 @@ fun GuardTab(
             }
         }
 
+        item {
+            DeviceDownloadLimitsCard(s, deviceLimits, onSaveDeviceLimits)
+        }
+
         if (rules.isEmpty()) {
             item {
                 Card(
@@ -235,6 +246,57 @@ fun GuardTab(
                 ) {
                     Text("+ ${s.guardAddRuleBtn}", color = AccentEmerald, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceDownloadLimitsCard(
+    s: AppStrings,
+    limits: DeviceDownloadLimits,
+    onSave: (DeviceDownloadLimits) -> Unit
+) {
+    var wifi by rememberSaveable(limits.wifiMbps) { mutableStateOf(limits.wifiMbps.toString()) }
+    var mobile by rememberSaveable(limits.mobileMbps) { mutableStateOf(limits.mobileMbps.toString()) }
+    val validRange = 0..DeviceDownloadLimits.MAX_MBPS
+    val wifiRate = wifi.toIntOrNull()?.takeIf { it in validRange }
+    val mobileRate = mobile.toIntOrNull()?.takeIf { it in validRange }
+    val edited = if (wifiRate != null && mobileRate != null) DeviceDownloadLimits(wifiRate, mobileRate) else null
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        border = BorderStroke(1.dp, BorderSubtle),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(s.guardDeviceLimitsTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+            Text(s.guardDeviceLimitsHint, fontSize = 12.sp, color = TextSecondary)
+            OutlinedTextField(
+                value = wifi,
+                onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) wifi = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(s.guardDeviceWifiLimit) },
+                singleLine = true,
+                isError = wifiRate == null && wifi.isNotEmpty(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            OutlinedTextField(
+                value = mobile,
+                onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) mobile = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(s.guardDeviceMobileLimit) },
+                singleLine = true,
+                isError = mobileRate == null && mobile.isNotEmpty(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            OutlinedButton(
+                onClick = { edited?.let(onSave) },
+                enabled = edited != null && edited != limits,
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(s.guardDeviceLimitsSave)
             }
         }
     }

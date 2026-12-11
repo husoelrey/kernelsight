@@ -2,7 +2,8 @@
 
 **VPN-less Android Root eBPF NetGuard (Background Internet Blocker + Foreground Speed Limiter) & App Privacy Inspector** built with Jetpack Compose (Material 3) and zero-dependency Linux GKI 6.6 ARM64 eBPF engines (`BPF_PROG_TYPE_CGROUP_SKB` + `BPF_PROG_TYPE_TRACEPOINT`).
 
-## Highlights (v5.5)
+## Highlights (v5.6)
+- **Device-wide download limits:** Set independent Wi-Fi and mobile data limits in Guard (1–130 Mbps per connection, or 0 to disable the device limit). Apps on the same connection share its cap while Guard is active.
 - **Per-App Background Internet Blocker:** Isolated `iptables`/`ip6tables` (`-m owner` + upper `CONNMARK 0x7ff00000`) chains drop background traffic the moment a protected app leaves the screen — no fake VPN required.
 - **Per-App Foreground Speed Limiter with Wi-Fi / Mobile Data Split (`ifb0` + `tc tbf`):** Cap download speed per app (`256 KB/s – 5 MB/s` presets or custom slider `128 KB/s – 8 MB/s`) on **Mobile Data only**, **Wi-Fi + Mobile**, or **Wi-Fi only**, with live `ConnectivityManager` handover detection so Wi-Fi stays 100% unlimited when desired.
 - **Zero Stuck Rules:** Uses `BPF_LINK_CREATE` so stopping the service or exiting the daemon automatically detaches both kernel eBPF links in microseconds.

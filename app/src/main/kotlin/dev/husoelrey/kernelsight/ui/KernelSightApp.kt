@@ -116,6 +116,7 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
     val systemBpfPins by vm.systemBpfPins.collectAsStateWithLifecycle()
 
     val guardRules by vm.guardRules.collectAsStateWithLifecycle()
+    val deviceDownloadLimits by vm.deviceDownloadLimits.collectAsStateWithLifecycle()
     val guardStatus by vm.guardStatus.collectAsStateWithLifecycle()
     val guardStats by vm.guardStats.collectAsStateWithLifecycle()
     val guardRulesByUid = remember(guardRules) { guardRules.associateBy { it.uid } }
@@ -309,9 +310,11 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     rootInfo = rootInfo,
                     status = guardStatus,
                     rules = guardRules,
+                    deviceLimits = deviceDownloadLimits,
                     liveStats = guardStats,
                     iconProvider = vm::getAppIcon,
                     onToggleGuard = ::toggleGuardWithPermission,
+                    onSaveDeviceLimits = vm::saveDeviceDownloadLimits,
                     onAddRuleClicked = { selectedTab = 0 },
                     onEditRule = { rule -> pendingGuardDialog = Pair(null, rule) },
                     onCheckRoot = vm::refreshRoot

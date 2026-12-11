@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
+import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
 import dev.husoelrey.kernelsight.data.AppUidResolver
 import dev.husoelrey.kernelsight.data.EbpfEvent
 import dev.husoelrey.kernelsight.data.EbpfStatus
@@ -90,6 +91,7 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
 
     // NetGuard (background blocker + foreground speed limiter)
     val guardRules: StateFlow<List<AppGuardRule>> = GuardSession.rules
+    val deviceDownloadLimits: StateFlow<DeviceDownloadLimits> = GuardSession.deviceLimits
     val guardStatus: StateFlow<GuardRuntimeStatus> = GuardSession.status
     val guardStats: StateFlow<Map<Int, AppGuardLiveStat>> = GuardSession.liveStats
 
@@ -240,5 +242,9 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeGuardRule(uid: Int) {
         GuardSession.removeRule(getApplication(), uid)
+    }
+
+    fun saveDeviceDownloadLimits(limits: DeviceDownloadLimits) {
+        GuardSession.saveDeviceLimits(getApplication(), limits)
     }
 }

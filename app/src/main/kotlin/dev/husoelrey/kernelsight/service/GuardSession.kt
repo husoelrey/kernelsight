@@ -3,12 +3,15 @@ package dev.husoelrey.kernelsight.service
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import dev.husoelrey.kernelsight.data.ActiveNetworkType
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.AppUidResolver
+import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.RootShell
 import dev.husoelrey.kernelsight.data.SpeedLimitScope
@@ -53,12 +56,17 @@ object GuardSession {
 
     @Volatile
     private var initialized = false
+    @Volatile
+    private var stopping = false
     private lateinit var appCtx: Context
     private lateinit var prefs: SharedPreferences
     private lateinit var uidResolver: AppUidResolver
 
     private val _rules = MutableStateFlow<List<AppGuardRule>>(emptyList())
     val rules: StateFlow<List<AppGuardRule>> = _rules.asStateFlow()
+
+    private val _deviceLimits = MutableStateFlow(DeviceDownloadLimits())
+    val deviceLimits: StateFlow<DeviceDownloadLimits> = _deviceLimits.asStateFlow()
 
     private val _status = MutableStateFlow(GuardRuntimeStatus())
     val status: StateFlow<GuardRuntimeStatus> = _status.asStateFlow()
@@ -75,7 +83,9 @@ object GuardSession {
     private var fgWatcherJob: Job? = null
     private var statsJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var internetNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var netReapplyJob: Job? = null
+    private var appliedDeviceRates = Pair(0, 0)
 
     private val pkgRegex = Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""")
     private val markHexRegex = Regex("""0x([0-9a-fA-F]+)/0x7ff00000""")
@@ -90,8 +100,22 @@ object GuardSession {
             prefs = appCtx.getSharedPreferences("kernelsight_guard_prefs", Context.MODE_PRIVATE)
             uidResolver = AppUidResolver(appCtx)
             _rules.value = loadRulesFromPrefs()
+            _deviceLimits.value = DeviceDownloadLimits(
+                prefs.getInt("wifi_download_mbps", 0).coerceIn(0, DeviceDownloadLimits.MAX_MBPS),
+                prefs.getInt("mobile_download_mbps", 0).coerceIn(0, DeviceDownloadLimits.MAX_MBPS)
+            )
             initialized = true
         }
+    }
+
+    fun saveDeviceLimits(context: Context, limits: DeviceDownloadLimits) {
+        ensureInit(context)
+        _deviceLimits.value = limits
+        prefs.edit()
+            .putInt("wifi_download_mbps", limits.wifiMbps)
+            .putInt("mobile_download_mbps", limits.mobileMbps)
+            .apply()
+        if (_status.value.ready) scope.launch { applyRulesToKernel() }
     }
 
     fun upsertRule(context: Context, rule: AppGuardRule) {
@@ -100,7 +124,7 @@ object GuardSession {
         _rules.value = updated.sortedBy { it.label.lowercase() }
         saveRulesToPrefs(_rules.value)
         if (_status.value.active) {
-            scope.launch { applyRulesToKernel(_status.value.foregroundUid) }
+            scope.launch { applyRulesToKernel() }
         }
     }
 
@@ -110,64 +134,71 @@ object GuardSession {
         saveRulesToPrefs(_rules.value)
         _liveStats.update { it - uid }
         if (_status.value.active) {
-            scope.launch { applyRulesToKernel(_status.value.foregroundUid) }
+            scope.launch { applyRulesToKernel() }
         }
     }
 
     fun startGuard(context: Context) {
         ensureInit(context)
-        if (_status.value.active) return
+        if (_status.value.active || stopping) return
 
         _status.value = GuardRuntimeStatus(active = true, ready = false)
 
         scope.launch {
-            val initRes = RootShell.execRoot(buildInitChainsScript(), timeoutSec = 6L)
-            if (initRes.exitCode != 0) {
-                _status.value = GuardRuntimeStatus(
-                    active = false,
-                    ready = false,
-                    error = initRes.stderr.ifBlank { "iptables/ip6tables init failed (check Root)" }
-                )
-                return@launch
-            }
+            applyMutex.withLock {
+                if (stopping) return@launch
+                val initRes = RootShell.execRoot(buildInitChainsScript(), timeoutSec = 6L)
+                if (stopping) return@launch
+                if (initRes.exitCode != 0) {
+                    _status.value = GuardRuntimeStatus(
+                        error = initRes.stderr.ifBlank { "iptables/ip6tables init failed (check Root)" }
+                    )
+                    return@launch
+                }
 
-            val initialFg = detectForegroundUidOnce()
-            val initialNet = detectActiveNetwork()
-            val fgLabel = if (initialFg > 0) uidResolver.resolve(initialFg).label else ""
-            _status.update {
-                it.copy(
+                val initialFg = detectForegroundUidOnce()
+                val initialNet = detectActiveNetwork()
+                val fgLabel = if (initialFg > 0) uidResolver.resolve(initialFg).label else ""
+                if (stopping) return@launch
+                _status.value = GuardRuntimeStatus(
                     active = true,
                     ready = true,
                     foregroundUid = initialFg,
                     foregroundAppLabel = fgLabel,
-                    activeNetwork = initialNet,
-                    error = null
+                    activeNetwork = initialNet
                 )
+                registerNetworkWatcher()
+                startForegroundWatcher(initialFg)
+                startStatsLoop()
             }
-
-            registerNetworkWatcher()
-            applyRulesToKernel(initialFg)
-            startForegroundWatcher(initialFg)
-            startStatsLoop()
+            applyRulesToKernel()
         }
     }
 
     fun stopGuard() {
-        unregisterNetworkWatcher()
-        stopForegroundWatcher()
-        statsJob?.cancel()
-        statsJob = null
+        if (stopping) return
+        stopping = true
+        _status.update { it.copy(ready = false) }
 
         scope.launch {
             applyMutex.withLock {
-                RootShell.execRoot(buildTeardownScript(), timeoutSec = 6L)
+                try {
+                    unregisterNetworkWatcher()
+                    stopForegroundWatcher()
+                    statsJob?.cancel()
+                    statsJob = null
+                    RootShell.execRoot(buildTeardownScript(), timeoutSec = 6L)
+                    appliedDeviceRates = Pair(0, 0)
+                    basePassed.clear()
+                    baseDroppedBg.clear()
+                    baseThrottled.clear()
+                    lastSnapPassed.clear()
+                    _liveStats.value = emptyMap()
+                    _status.value = GuardRuntimeStatus()
+                } finally {
+                    stopping = false
+                }
             }
-            basePassed.clear()
-            baseDroppedBg.clear()
-            baseThrottled.clear()
-            lastSnapPassed.clear()
-            _liveStats.value = emptyMap()
-            _status.value = GuardRuntimeStatus(active = false, ready = false)
         }
     }
 
@@ -231,6 +262,7 @@ object GuardSession {
     }
 
     private fun buildTeardownScript(): String = """
+        ${DeviceDownloadShaper.clearScript}
         ${buildClearIfbSnippet()}
         for ipt in iptables ip6tables; do
           while ${'$'}ipt -w -D OUTPUT -j KS_GUARD_OUT 2>/dev/null; do :; done
@@ -243,9 +275,11 @@ object GuardSession {
         rm -f /sys/fs/bpf/ks_limiter 2>/dev/null || true
     """.trimIndent()
 
-    private suspend fun applyRulesToKernel(fgUid: Int) = applyMutex.withLock {
-        if (!_status.value.active) return@withLock
+    private suspend fun applyRulesToKernel() = applyMutex.withLock {
+        if (stopping || !_status.value.ready) return@withLock
+        val fgUid = _status.value.foregroundUid
         val currentRules = _rules.value
+        val limits = _deviceLimits.value
 
         snapshotCountersIntoBase(currentRules)
 
@@ -284,15 +318,31 @@ object GuardSession {
             }
         }
 
-        if (activeFgLimitKbps > 0) {
-            sb.appendLine(buildApplyIfbSnippet(activeFgLimitKbps, activeFgLimitScope))
+        val rates = if (limits.enabled) {
+            val foregroundRate = if (activeFgLimitKbps > 0) activeFgLimitKbps.coerceIn(64, 16384) * 8 else 0
+            DeviceDownloadShaper.effectiveRates(limits, foregroundRate, activeFgLimitScope)
         } else {
+            Pair(0, 0)
+        }
+        if (limits.enabled) {
+            val (wifi, mobile) = internetInterfaces()
             sb.appendLine(buildClearIfbSnippet())
+            sb.appendLine(DeviceDownloadShaper.applyScript(rates, appliedDeviceRates, wifi, mobile))
+        } else {
+            sb.appendLine(DeviceDownloadShaper.clearScript)
+            sb.appendLine(if (activeFgLimitKbps > 0) {
+                buildApplyIfbSnippet(activeFgLimitKbps, activeFgLimitScope)
+            } else {
+                buildClearIfbSnippet()
+            })
         }
 
         val res = RootShell.execRoot(sb.toString(), timeoutSec = 6L)
-        if (res.exitCode != 0 && res.stderr.isNotBlank()) {
-            _status.update { it.copy(error = res.stderr.lines().firstOrNull()) }
+        appliedDeviceRates = if (res.exitCode == 0) rates else Pair(0, 0)
+        if (res.exitCode != 0) {
+            val error = res.stderr.lineSequence().firstOrNull { it.isNotBlank() }
+                ?: "Download speed rule failed (${res.exitCode})"
+            _status.update { it.copy(error = error) }
         } else {
             _status.update { it.copy(error = null) }
         }
@@ -444,7 +494,7 @@ object GuardSession {
                             lastUid = uid
                             val label = uidResolver.resolve(uid).label
                             _status.update { it.copy(foregroundUid = uid, foregroundAppLabel = label) }
-                            applyRulesToKernel(uid)
+                            applyRulesToKernel()
                         }
                     }
                 }
@@ -496,6 +546,18 @@ object GuardSession {
             }
             cm.registerDefaultNetworkCallback(cb)
             networkCallback = cb
+            val internetCallback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleNetworkReapply()
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = scheduleNetworkReapply()
+                override fun onLost(network: Network) = scheduleNetworkReapply()
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .build()
+            cm.registerNetworkCallback(request, internetCallback)
+            internetNetworkCallback = internetCallback
         } catch (_: Exception) {
         }
     }
@@ -503,12 +565,12 @@ object GuardSession {
     private fun unregisterNetworkWatcher() {
         netReapplyJob?.cancel()
         netReapplyJob = null
-        val cb = networkCallback ?: return
+        val callbacks = listOfNotNull(networkCallback, internetNetworkCallback)
         networkCallback = null
-        try {
-            val cm = appCtx.getSystemService(ConnectivityManager::class.java)
-            cm?.unregisterNetworkCallback(cb)
-        } catch (_: Exception) {
+        internetNetworkCallback = null
+        val cm = appCtx.getSystemService(ConnectivityManager::class.java)
+        for (cb in callbacks) {
+            runCatching { cm?.unregisterNetworkCallback(cb) }
         }
     }
 
@@ -520,8 +582,24 @@ object GuardSession {
             if (!_status.value.active) return@launch
             val net = detectActiveNetwork()
             _status.update { it.copy(activeNetwork = net) }
-            applyRulesToKernel(_status.value.foregroundUid)
+            applyRulesToKernel()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun internetInterfaces(): Pair<Set<String>, Set<String>> {
+        val wifi = sortedSetOf<String>()
+        val mobile = sortedSetOf<String>()
+        val cm = appCtx.getSystemService(ConnectivityManager::class.java) ?: return wifi to mobile
+        for (network in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val name = cm.getLinkProperties(network)?.interfaceName ?: continue
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) wifi.add(name)
+            else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) mobile.add(name)
+        }
+        return wifi to mobile
     }
 
     private fun stopForegroundWatcher() {
