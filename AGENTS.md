@@ -25,7 +25,10 @@ Paket: `dev.husoelrey.kernelsight`. Telefonda sorun olursa Guard kuralları `ipt
 ## Tag / yayın
 ```powershell
 git add -A; git commit -m "feat: ..."
-git tag vX.Y                 # son etiket: v5.4
+git tag vX.Y                 # son etiket: v5.6
 git push origin main --tags
+# Her sürümde APK'yı GitHub Release'e asset olarak yükle (kullanıcı kuralı):
+Copy-Item app\build\outputs\apk\debug\app-debug.apk app\build\outputs\apk\debug\KernelSight-vX.Y.apk
+gh release create vX.Y app\build\outputs\apk\debug\KernelSight-vX.Y.apk --title "KernelSight vX.Y" --notes "..."
 ```
-Mesaj stili: `feat:` / `fix:` / `perf:`. Sürüm numarası değişince `app\build.gradle.kts` içindeki `versionName` ile README başlığını da güncelle (şu an `versionName = "5.0"`, son etiket `v5.4`: tutarsız).
+Mesaj stili: `feat:` / `fix:` / `perf:`. Sürüm numarası değişince `app\build.gradle.kts` içindeki `versionName` ile README başlığını da güncelle.
