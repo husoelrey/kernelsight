@@ -97,7 +97,7 @@ class GeoIpResolver(
                 readTimeout = 3500
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "KernelSight/4.0")
+                setRequestProperty("User-Agent", "KernelSight/5.8")
             }
             val code = conn.responseCode
             if (code == 200) {

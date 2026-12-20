@@ -35,7 +35,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 
 /**
- * Per-App Background Internet Blocker + True Kernel Traffic Shaper (v5.4).
+ * Per-App Background Internet Blocker + True Kernel Traffic Shaper (v5.8).
  *
  * 1. Background Blocker (Per-App):
  *    Isolated iptables/ip6tables chains (KS_GUARD_OUT / KS_GUARD_IN) using `-m owner` +
