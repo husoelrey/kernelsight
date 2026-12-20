@@ -1,6 +1,6 @@
 # AGENTS.md — KernelSight (kısa reçete)
 
-Bu klasör **kendi git reposudur** (`origin` = `github.com/husoelrey/kernelsight`, private, dal `main`). Üst klasördeki `..\AGENTS.md` kırmızı çizgileri aynen geçerli: telefonda `/system`, `/vendor`, disk bölümlerine yazma yok; `reboot`/Soft Reboot için onay al. Uygulama root (KernelSU `su`) ile çalışır, sistem dosyası değiştirmez.
+Bu klasör **kendi git reposudur** (`origin` = `github.com/husoelrey/kernelsight`, public, dal `main`). Üst klasördeki `..\AGENTS.md` kırmızı çizgileri aynen geçerli: telefonda `/system`, `/vendor`, disk bölümlerine yazma yok; `reboot`/Soft Reboot için onay al. Uygulama root (KernelSU `su`) ile çalışır, sistem dosyası değiştirmez.
 
 ## Build
 ```powershell
@@ -25,7 +25,7 @@ Paket: `dev.husoelrey.kernelsight`. Telefonda sorun olursa Guard kuralları `ipt
 ## Tag / yayın
 ```powershell
 git add -A; git commit -m "feat: ..."
-git tag vX.Y                 # son etiket: v5.6
+git tag vX.Y                 # son etiket: v5.8
 git push origin main --tags
 # Her sürümde APK'yı GitHub Release'e asset olarak yükle (kullanıcı kuralı):
 Copy-Item app\build\outputs\apk\debug\app-debug.apk app\build\outputs\apk\debug\KernelSight-vX.Y.apk

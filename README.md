@@ -15,8 +15,6 @@ Built with **Kotlin**, **Jetpack Compose (Material 3)**, and zero-dependency **L
 
 </div>
 
-<!-- Screenshots will be added after the Material 3 Expressive redesign -->
-
 ---
 
 ## Why KernelSight?
@@ -34,7 +32,7 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 ## Features
 
 ### 1. Guard — VPN-less Firewall & Bandwidth Shaper
-- **Device-Wide Download Limits (v5.6):** Set independent **Wi-Fi** and **Mobile Data** download caps (`1–130 Mbps` per connection, or `0` to disable). All traffic on the active interface respects the configured ceiling while Guard is running.
+- **Device-Wide Download Limits:** Set independent **Wi-Fi** and **Mobile Data** download caps (`1–130 Mbps` per connection, or `0` to disable). All traffic on the active interface respects the configured ceiling while Guard is running.
 - **Per-App Background Internet Blocker:** Automatically drops background packets the instant a protected app leaves the foreground (zero-polling `wm_set_resumed_activity` event tracking + isolated `iptables`/`ip6tables` `-m owner` + upper `CONNMARK 0x7ff00000` chains).
 - **Per-App Foreground Speed Limiter:** Throttle download speed per app (`256 KB/s – 5 MB/s` quick presets or `128 KB/s – 8 MB/s` custom slider) using `ifb0` + `tc tbf` (zero-drop token bucket shaping, GRO-safe).
 - **Wi-Fi / Mobile Data Split:** Apply an app's speed cap on **Mobile Data only**, **Wi-Fi + Mobile**, or **Wi-Fi only**, with live `ConnectivityManager` handover detection.
@@ -72,6 +70,7 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 ### Project Structure
 - **`ebpf-engine/`**
   - `guard.bpf.c` + `rmx_ebpf_guard.c` + `build_guard.py` → `BPF_PROG_TYPE_CGROUP_SKB` + `BPF_LINK_CREATE` background blocker & GRO-safe rate limiter (`librmx_ebpf_guard.so`).
+  - `ratelimit.bpf.c` + `rmx_xt_limiter.c` + `build_limiter.py` → `xt_bpf` pinned eBPF rate-limiter engine (`librmx_xt_limiter.so`).
   - `monitor.bpf.c` + `rmx_ebpf_monitor.c` + `build_ebpf.py` → `BPF_PROG_TYPE_TRACEPOINT` + `BPF_MAP_TYPE_RINGBUF` read-only TCP/UDP/DNS/syscall observer (`librmx_ebpf_monitor.so`).
 - **`app/`**
   - Kotlin + Jetpack Compose + Material 3 (`minSdk 33`, `arm64-v8a`).
@@ -92,7 +91,7 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 1. Download the latest `KernelSight-vX.Y.apk` from [**GitHub Releases**](https://github.com/husoelrey/kernelsight/releases/latest).
 2. Install via Android package installer or ADB:
    ```bash
-   adb install -r KernelSight-v5.6.apk
+   adb install -r KernelSight-v5.8.apk
    ```
 3. Open **KernelSight** and grant **Root (`su`)** permission when prompted by KernelSU / Magisk.
 
@@ -110,12 +109,11 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 Requires **JDK 21**, **Android SDK** (API 33+), and optionally **Android NDK** if rebuilding the native eBPF binaries.
 
 ```bash
-# Optional: rebuild both eBPF engines from source (requires Android NDK)
+# Optional: rebuild the eBPF engines from source (requires Android NDK)
 python ebpf-engine/build_ebpf.py
 python ebpf-engine/build_guard.py
+python ebpf-engine/build_limiter.py
 
 # Build Debug APK (requires JDK 21)
 ./gradlew assembleDebug
 ```
-
-Output APK: `app/build/outputs/apk/debug/app-debug.apk`
