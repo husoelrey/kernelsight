@@ -12,10 +12,14 @@ import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
 import dev.husoelrey.kernelsight.data.AppUidResolver
 import dev.husoelrey.kernelsight.data.EbpfEvent
 import dev.husoelrey.kernelsight.data.EbpfStatus
+import dev.husoelrey.kernelsight.data.GuardProfile
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.InstalledApp
 import dev.husoelrey.kernelsight.data.InstalledAppsRepo
 import dev.husoelrey.kernelsight.data.LogExporter
+import dev.husoelrey.kernelsight.data.PrivateDnsEntry
+import dev.husoelrey.kernelsight.data.PrivateDnsManager
+import dev.husoelrey.kernelsight.data.PrivateDnsSystemStatus
 import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.TelemetryCollector
 import dev.husoelrey.kernelsight.data.TelemetrySnapshot
@@ -49,6 +53,7 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
     init {
         MonitorSession.ensureInit(app)
         GuardSession.ensureInit(app)
+        PrivateDnsManager.ensureInit(app)
     }
 
     private val _language = MutableStateFlow(
@@ -100,11 +105,20 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
     val servers: StateFlow<List<ServerSummary>> = MonitorSession.servers
     val countries: StateFlow<List<CountrySummary>> = MonitorSession.countries
 
-    // NetGuard (background blocker + foreground speed limiter)
+    // NetGuard (background blocker + foreground speed limiter + profiles)
+    val guardProfiles: StateFlow<List<GuardProfile>> = GuardSession.profiles
+    val activeGuardProfileId: StateFlow<String> = GuardSession.activeProfileId
     val guardRules: StateFlow<List<AppGuardRule>> = GuardSession.rules
     val deviceDownloadLimits: StateFlow<DeviceDownloadLimits> = GuardSession.deviceLimits
     val guardStatus: StateFlow<GuardRuntimeStatus> = GuardSession.status
     val guardStats: StateFlow<Map<Int, AppGuardLiveStat>> = GuardSession.liveStats
+
+    // Private DNS (DoT)
+    val privateDnsEntries: StateFlow<List<PrivateDnsEntry>> = PrivateDnsManager.entries
+    val privateDnsStatus: StateFlow<PrivateDnsSystemStatus> = PrivateDnsManager.systemStatus
+    val privateDnsBusy: StateFlow<Boolean> = PrivateDnsManager.busy
+    private val _privateDnsError = MutableStateFlow<String?>(null)
+    val privateDnsError: StateFlow<String?> = _privateDnsError.asStateFlow()
 
     // Calm telemetry (refreshes slowly only when Device tab is active or refreshed manually)
     private val _telemetry = MutableStateFlow(TelemetrySnapshot())
@@ -154,6 +168,7 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
             _rootInfo.value = info
             if (info.granted) {
                 refreshDeviceOnce()
+                viewModelScope.launch { PrivateDnsManager.refreshSystemStatus() }
             }
         }
     }
@@ -267,5 +282,71 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveDeviceDownloadLimits(limits: DeviceDownloadLimits) {
         GuardSession.saveDeviceLimits(getApplication(), limits)
+    }
+
+    fun selectGuardProfile(profileId: String) {
+        GuardSession.selectProfile(getApplication(), profileId)
+    }
+
+    fun createGuardProfile(name: String, copyFromCurrent: Boolean, privateDnsId: String? = null) {
+        GuardSession.createProfile(getApplication(), name, copyFromCurrent, privateDnsId)
+    }
+
+    fun renameGuardProfile(profileId: String, newName: String) {
+        GuardSession.renameProfile(getApplication(), profileId, newName)
+    }
+
+    fun duplicateGuardProfile(profileId: String) {
+        GuardSession.duplicateProfile(getApplication(), profileId)
+    }
+
+    fun updateGuardProfileDns(profileId: String, privateDnsId: String?) {
+        GuardSession.updateProfilePrivateDns(getApplication(), profileId, privateDnsId)
+    }
+
+    fun deleteGuardProfile(profileId: String) {
+        GuardSession.deleteProfile(getApplication(), profileId)
+    }
+
+    fun refreshPrivateDns() {
+        viewModelScope.launch {
+            _privateDnsError.value = null
+            PrivateDnsManager.refreshSystemStatus()
+        }
+    }
+
+    fun applyPrivateDns(entry: PrivateDnsEntry) {
+        viewModelScope.launch {
+            _privateDnsError.value = null
+            val res = PrivateDnsManager.applyEntry(entry)
+            res.onFailure { err ->
+                _privateDnsError.value = err.message ?: "Private DNS error"
+            }
+        }
+    }
+
+    fun addCustomPrivateDns(label: String, hostname: String): Boolean {
+        _privateDnsError.value = null
+        val res = PrivateDnsManager.addCustomDns(getApplication(), label, hostname)
+        return res.fold(
+            onSuccess = { entry ->
+                if (_rootInfo.value.granted) {
+                    applyPrivateDns(entry)
+                }
+                true
+            },
+            onFailure = { err ->
+                _privateDnsError.value = err.message
+                false
+            }
+        )
+    }
+
+    fun removeCustomPrivateDns(id: String) {
+        PrivateDnsManager.removeCustomDns(getApplication(), id)
+    }
+
+    fun dismissPrivateDnsError() {
+        _privateDnsError.value = null
     }
 }

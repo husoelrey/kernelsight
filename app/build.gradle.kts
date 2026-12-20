@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
@@ -11,16 +13,39 @@ android {
     applicationId = "dev.husoelrey.kernelsight"
     minSdk = 33
     targetSdk = 35
-    versionCode = 58
-    versionName = "5.8"
+    versionCode = 60
+    versionName = "6.0"
     ndk {
       abiFilters += listOf("arm64-v8a")
     }
   }
 
+  val keystorePropsFile = rootProject.file("keystore.properties")
+  val hasReleaseKeystore = keystorePropsFile.exists()
+  val keystoreProps = Properties().apply {
+    if (hasReleaseKeystore) {
+      keystorePropsFile.inputStream().use { load(it) }
+    }
+  }
+
+  signingConfigs {
+    if (hasReleaseKeystore) {
+      create("release") {
+        storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+        storePassword = keystoreProps.getProperty("storePassword")
+        keyAlias = keystoreProps.getProperty("keyAlias")
+        keyPassword = keystoreProps.getProperty("keyPassword")
+      }
+    }
+  }
+
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      if (hasReleaseKeystore) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

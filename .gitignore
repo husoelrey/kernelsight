@@ -10,6 +10,9 @@
 .cxx
 *.apk
 *.aab
+*.jks
+*.keystore
+/keystore.properties
 ebpf-engine/*.o
 ebpf-engine/monitor_bpf_obj.h
 ebpf-engine/guard_bpf_obj.h

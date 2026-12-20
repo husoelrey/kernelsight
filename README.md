@@ -31,11 +31,13 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 
 ## Features
 
-### 1. Guard — VPN-less Firewall & Bandwidth Shaper
+### 1. Guard — VPN-less Firewall, Profiles & Bandwidth Shaper
+- **Guard Profiles & Live Switching (v6.0):** Create, rename, duplicate, and switch between full rule+speed profiles (*Default*, *Mobile Saver*, *Gaming*, or custom) with live kernel rule & `tc` updates and optional per-profile Private DNS binding.
+- **Private DNS (DoT) Manager & Quick Settings Tiles (v6.0):** Built-in root Private DNS switcher (`Off`, `Auto`, `AdGuard`, `Cloudflare`, `Quad9`, or validated custom hostnames) plus two Android Quick Settings tiles (**KernelSight Guard** and **Private DNS**) for 1-tap switching from the notification shade.
 - **Device-Wide Download Limits:** Set independent **Wi-Fi** and **Mobile Data** download caps (`1–130 Mbps` per connection, or `0` to disable). All traffic on the active interface respects the configured ceiling while Guard is running.
 - **Per-App Background Internet Blocker:** Automatically drops background packets the instant a protected app leaves the foreground (zero-polling `wm_set_resumed_activity` event tracking + isolated `iptables`/`ip6tables` `-m owner` + upper `CONNMARK 0x7ff00000` chains).
 - **Per-App Foreground Speed Limiter:** Throttle download speed per app (`256 KB/s – 5 MB/s` quick presets or `128 KB/s – 8 MB/s` custom slider) using `ifb0` + `tc tbf` (zero-drop token bucket shaping, GRO-safe).
-- **Wi-Fi / Mobile Data Split:** Apply an app's speed cap on **Mobile Data only**, **Wi-Fi + Mobile**, or **Wi-Fi only**, with live `ConnectivityManager` handover detection.
+- **Wi-Fi / Mobile Data Split & Background Survival:** Apply an app's speed cap on **Mobile Data only**, **Wi-Fi + Mobile**, or **Wi-Fi only**, with live `ConnectivityManager` handover detection and automatic root battery-whitelist (`deviceidle` + `appops`) protection.
 
 ### 2. Inspector — Live eBPF Network & App Telemetry
 - **Target & Listen:** Pick any installed app (or system UID) → **Listen & Open App** to trace its live connections in real time.
@@ -91,7 +93,7 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 1. Download the latest `KernelSight-vX.Y.apk` from [**GitHub Releases**](https://github.com/husoelrey/kernelsight/releases/latest).
 2. Install via Android package installer or ADB:
    ```bash
-   adb install -r KernelSight-v5.8.apk
+   adb install -r KernelSight-v6.0.apk
    ```
 3. Open **KernelSight** and grant **Root (`su`)** permission when prompted by KernelSU / Magisk.
 

@@ -111,10 +111,16 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
     val systemBpfPins by vm.systemBpfPins.collectAsStateWithLifecycle()
 
+    val guardProfiles by vm.guardProfiles.collectAsStateWithLifecycle()
+    val activeGuardProfileId by vm.activeGuardProfileId.collectAsStateWithLifecycle()
     val guardRules by vm.guardRules.collectAsStateWithLifecycle()
     val deviceDownloadLimits by vm.deviceDownloadLimits.collectAsStateWithLifecycle()
     val guardStatus by vm.guardStatus.collectAsStateWithLifecycle()
     val guardStats by vm.guardStats.collectAsStateWithLifecycle()
+    val privateDnsEntries by vm.privateDnsEntries.collectAsStateWithLifecycle()
+    val privateDnsStatus by vm.privateDnsStatus.collectAsStateWithLifecycle()
+    val privateDnsBusy by vm.privateDnsBusy.collectAsStateWithLifecycle()
+    val privateDnsError by vm.privateDnsError.collectAsStateWithLifecycle()
     val guardRulesByUid = remember(guardRules) { guardRules.associateBy { it.uid } }
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -381,12 +387,28 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     s = s,
                     rootInfo = rootInfo,
                     status = guardStatus,
+                    profiles = guardProfiles,
+                    activeProfileId = activeGuardProfileId,
                     rules = guardRules,
                     deviceLimits = deviceDownloadLimits,
                     liveStats = guardStats,
+                    privateDnsEntries = privateDnsEntries,
+                    privateDnsStatus = privateDnsStatus,
+                    privateDnsBusy = privateDnsBusy,
+                    privateDnsError = privateDnsError,
                     iconProvider = vm::getAppIcon,
                     onToggleGuard = ::toggleGuardWithPermission,
+                    onSelectProfile = vm::selectGuardProfile,
+                    onCreateProfile = vm::createGuardProfile,
+                    onRenameProfile = vm::renameGuardProfile,
+                    onDuplicateProfile = vm::duplicateGuardProfile,
+                    onUpdateProfileDns = vm::updateGuardProfileDns,
+                    onDeleteProfile = vm::deleteGuardProfile,
                     onSaveDeviceLimits = vm::saveDeviceDownloadLimits,
+                    onApplyPrivateDns = vm::applyPrivateDns,
+                    onRefreshPrivateDns = vm::refreshPrivateDns,
+                    onAddCustomPrivateDns = vm::addCustomPrivateDns,
+                    onRemoveCustomPrivateDns = vm::removeCustomPrivateDns,
                     onAddRuleClicked = { selectedTab = 0 },
                     onEditRule = { rule -> pendingGuardDialog = Pair(null, rule) },
                     onCheckRoot = vm::refreshRoot

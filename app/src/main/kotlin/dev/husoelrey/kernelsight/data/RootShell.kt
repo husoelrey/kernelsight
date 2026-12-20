@@ -33,19 +33,27 @@ object RootShell {
                 val stderrBuilder = StringBuilder()
 
                 val tOut = Thread {
-                    BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
-                        var line: String?
-                        while (br.readLine().also { line = it } != null) {
-                            stdoutBuilder.append(line).append('\n')
+                    try {
+                        BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                            var line: String?
+                            while (br.readLine().also { line = it } != null) {
+                                stdoutBuilder.append(line).append('\n')
+                            }
                         }
+                    } catch (_: Exception) {
+                        // Stream closed on timeout / destroyForcibly
                     }
                 }
                 val tErr = Thread {
-                    BufferedReader(InputStreamReader(proc.errorStream)).use { br ->
-                        var line: String?
-                        while (br.readLine().also { line = it } != null) {
-                            stderrBuilder.append(line).append('\n')
+                    try {
+                        BufferedReader(InputStreamReader(proc.errorStream)).use { br ->
+                            var line: String?
+                            while (br.readLine().also { line = it } != null) {
+                                stderrBuilder.append(line).append('\n')
+                            }
                         }
+                    } catch (_: Exception) {
+                        // Stream closed on timeout / destroyForcibly
                     }
                 }
                 tOut.start()
@@ -54,14 +62,14 @@ object RootShell {
                 val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
                 if (!finished) {
                     proc.destroyForcibly()
-                    return@withContext ShellResult(-1, stdoutBuilder.toString(), "Komut zaman asimina ugradi")
+                    return@withContext ShellResult(-1, stdoutBuilder.toString(), "Root command timed out")
                 }
                 tOut.join(1000)
                 tErr.join(1000)
 
                 ShellResult(proc.exitValue(), stdoutBuilder.toString().trim(), stderrBuilder.toString().trim())
             } catch (e: Exception) {
-                ShellResult(-1, "", e.message ?: "su calistirilamadi")
+                ShellResult(-1, "", e.message ?: "Failed to execute su")
             }
         }
 }

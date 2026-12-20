@@ -11,9 +11,9 @@ python ebpf-engine\build_limiter.py
 # APK: JDK 21 gerekir (kurulu: C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot).
 # Sistemdeki varsayılan `java` 1.8 olduğu için önce JAVA_HOME'u ayarla; tools\jdk-25 Ghidra içindir.
 $env:JAVA_HOME='C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot'
-.\gradlew.bat assembleDebug
+.\gradlew.bat assembleRelease   # imzalı release APK (keystore.properties gerekir); geliştirme için assembleDebug
 ```
-Çıktı: `app\build\outputs\apk\debug\app-debug.apk`. `*.apk`, `*.o`, `*_obj.h`, `*.so` ve `local.properties` `.gitignore`'da; commit'leme.
+Çıktı: `app\build\outputs\apk\release\app-release.apk` (veya debug: `app-debug.apk`). `*.apk`, `*.jks`, `keystore.properties`, `*.o`, `*_obj.h`, `ebpf-engine/*.so` ve `local.properties` `.gitignore`'da; commit'leme.
 
 ## Deploy (telefon)
 ```powershell
@@ -25,10 +25,10 @@ Paket: `dev.husoelrey.kernelsight`. Telefonda sorun olursa Guard kuralları `ipt
 ## Tag / yayın
 ```powershell
 git add -A; git commit -m "feat: ..."
-git tag vX.Y                 # son etiket: v5.8
+git tag vX.Y                 # son etiket: v6.0
 git push origin main --tags
-# Her sürümde APK'yı GitHub Release'e asset olarak yükle (kullanıcı kuralı):
-Copy-Item app\build\outputs\apk\debug\app-debug.apk app\build\outputs\apk\debug\KernelSight-vX.Y.apk
-gh release create vX.Y app\build\outputs\apk\debug\KernelSight-vX.Y.apk --title "KernelSight vX.Y" --notes "..."
+# Her sürümde imzalı release APK'yı GitHub Release'e asset olarak yükle (kullanıcı kuralı):
+Copy-Item app\build\outputs\apk\release\app-release.apk app\build\outputs\apk\release\KernelSight-vX.Y.apk
+gh release create vX.Y app\build\outputs\apk\release\KernelSight-vX.Y.apk --title "KernelSight vX.Y" --notes "..."
 ```
 Mesaj stili: `feat:` / `fix:` / `perf:`. Sürüm numarası değişince `app\build.gradle.kts` içindeki `versionName` ile README başlığını da güncelle.

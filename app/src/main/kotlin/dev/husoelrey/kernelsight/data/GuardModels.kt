@@ -74,3 +74,38 @@ data class GuardRuntimeStatus(
     val activeNetwork: ActiveNetworkType = ActiveNetworkType.UNKNOWN,
     val error: String? = null
 )
+
+data class GuardProfile(
+    val id: String,
+    val name: String,
+    val deviceLimits: DeviceDownloadLimits = DeviceDownloadLimits(),
+    val rules: List<AppGuardRule> = emptyList(),
+    val privateDnsId: String? = null
+)
+
+enum class PrivateDnsMode(val androidValue: String) {
+    OFF("off"),
+    AUTO("opportunistic"),
+    HOSTNAME("hostname");
+
+    companion object {
+        fun fromAndroidSetting(raw: String?): PrivateDnsMode = when (raw?.trim()?.lowercase()) {
+            "off" -> OFF
+            "hostname" -> HOSTNAME
+            else -> AUTO
+        }
+    }
+}
+
+data class PrivateDnsEntry(
+    val id: String,
+    val label: String,
+    val mode: PrivateDnsMode,
+    val hostname: String? = null,
+    val isBuiltIn: Boolean = false
+)
+
+data class PrivateDnsSystemStatus(
+    val mode: PrivateDnsMode = PrivateDnsMode.AUTO,
+    val specifier: String = ""
+)

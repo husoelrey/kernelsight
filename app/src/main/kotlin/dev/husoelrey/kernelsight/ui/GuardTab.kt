@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -34,6 +35,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -61,7 +63,12 @@ import dev.husoelrey.kernelsight.data.ActiveNetworkType
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
+import dev.husoelrey.kernelsight.data.GuardProfile
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
+import dev.husoelrey.kernelsight.data.PrivateDnsEntry
+import dev.husoelrey.kernelsight.data.PrivateDnsManager
+import dev.husoelrey.kernelsight.data.PrivateDnsMode
+import dev.husoelrey.kernelsight.data.PrivateDnsSystemStatus
 import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.SpeedLimitScope
 import dev.husoelrey.kernelsight.ui.theme.LocalStatusColors
@@ -74,17 +81,37 @@ fun GuardTab(
     s: AppStrings,
     rootInfo: RootInfo,
     status: GuardRuntimeStatus,
+    profiles: List<GuardProfile>,
+    activeProfileId: String,
     rules: List<AppGuardRule>,
     deviceLimits: DeviceDownloadLimits,
     liveStats: Map<Int, AppGuardLiveStat>,
+    privateDnsEntries: List<PrivateDnsEntry>,
+    privateDnsStatus: PrivateDnsSystemStatus,
+    privateDnsBusy: Boolean,
+    privateDnsError: String?,
     iconProvider: (String) -> ImageBitmap?,
     onToggleGuard: (Boolean) -> Unit,
+    onSelectProfile: (String) -> Unit,
+    onCreateProfile: (name: String, copyFromCurrent: Boolean) -> Unit,
+    onRenameProfile: (id: String, name: String) -> Unit,
+    onDuplicateProfile: (id: String) -> Unit,
+    onUpdateProfileDns: (id: String, dnsId: String?) -> Unit,
+    onDeleteProfile: (id: String) -> Unit,
     onSaveDeviceLimits: (DeviceDownloadLimits) -> Unit,
+    onApplyPrivateDns: (PrivateDnsEntry) -> Unit,
+    onRefreshPrivateDns: () -> Unit,
+    onAddCustomPrivateDns: (label: String, hostname: String) -> Boolean,
+    onRemoveCustomPrivateDns: (id: String) -> Unit,
     onAddRuleClicked: () -> Unit,
     onEditRule: (AppGuardRule) -> Unit,
     onCheckRoot: () -> Unit
 ) {
     val totalSavedBytes = liveStats.values.sumOf { it.bgDroppedBytes + it.throttledBytes }
+    val activeProfile = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+    var showCreateProfileDialog by remember { mutableStateOf(false) }
+    var manageProfileTarget by remember { mutableStateOf<GuardProfile?>(null) }
+    var showAddDnsDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -97,6 +124,20 @@ fun GuardTab(
                 Spacer(Modifier.height(2.dp))
                 Text(s.guardSubtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+
+        // Guard Profiles Bar
+        item {
+            GuardProfilesBar(
+                s = s,
+                profiles = profiles,
+                activeProfileId = activeProfileId,
+                onSelectAndManageProfile = { profile ->
+                    onSelectProfile(profile.id)
+                    manageProfileTarget = profile
+                },
+                onNewProfile = { showCreateProfileDialog = true }
+            )
         }
 
         // Master Protection Card
@@ -180,7 +221,22 @@ fun GuardTab(
         }
 
         item {
-            DeviceDownloadLimitsCard(s, deviceLimits, onSaveDeviceLimits)
+            DeviceDownloadLimitsCard(s, activeProfileId, deviceLimits, onSaveDeviceLimits)
+        }
+
+        item {
+            PrivateDnsCard(
+                s = s,
+                rootGranted = rootInfo.granted,
+                entries = privateDnsEntries,
+                status = privateDnsStatus,
+                busy = privateDnsBusy,
+                error = privateDnsError,
+                onApply = onApplyPrivateDns,
+                onRefresh = onRefreshPrivateDns,
+                onAddCustom = { showAddDnsDialog = true },
+                onRemoveCustom = onRemoveCustomPrivateDns
+            )
         }
 
         if (rules.isEmpty()) {
@@ -239,16 +295,429 @@ fun GuardTab(
             }
         }
     }
+
+    if (showCreateProfileDialog) {
+        CreateProfileDialog(
+            s = s,
+            onDismiss = { showCreateProfileDialog = false },
+            onCreate = { name, copyFromCurrent ->
+                onCreateProfile(name, copyFromCurrent)
+                showCreateProfileDialog = false
+            }
+        )
+    }
+
+    manageProfileTarget?.let { target ->
+        val latest = profiles.firstOrNull { it.id == target.id } ?: target
+        ManageProfileDialog(
+            s = s,
+            profile = latest,
+            canDelete = profiles.size > 1,
+            dnsEntries = privateDnsEntries,
+            onDismiss = { manageProfileTarget = null },
+            onRename = { newName ->
+                onRenameProfile(latest.id, newName)
+                manageProfileTarget = null
+            },
+            onDuplicate = {
+                onDuplicateProfile(latest.id)
+                manageProfileTarget = null
+            },
+            onUpdateDns = { dnsId ->
+                onUpdateProfileDns(latest.id, dnsId)
+            },
+            onDelete = {
+                onDeleteProfile(latest.id)
+                manageProfileTarget = null
+            }
+        )
+    }
+
+    if (showAddDnsDialog) {
+        AddCustomDnsDialog(
+            s = s,
+            onDismiss = { showAddDnsDialog = false },
+            onAdd = { label, host ->
+                if (onAddCustomPrivateDns(label, host)) {
+                    showAddDnsDialog = false
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun GuardProfilesBar(
+    s: AppStrings,
+    profiles: List<GuardProfile>,
+    activeProfileId: String,
+    onSelectAndManageProfile: (GuardProfile) -> Unit,
+    onNewProfile: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        profiles.forEach { profile ->
+            val selected = profile.id == activeProfileId
+            FilterChip(
+                selected = selected,
+                onClick = { onSelectAndManageProfile(profile) },
+                label = {
+                    Text(
+                        text = profile.name,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
+                trailingIcon = if (selected) {
+                    {
+                        Text(
+                            text = "⚙",
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                    }
+                } else null,
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = LocalStatusColors.current.ok.copy(alpha = 0.22f),
+                    selectedLabelColor = LocalStatusColors.current.ok,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            )
+        }
+        FilterChip(
+            selected = false,
+            onClick = onNewProfile,
+            label = {
+                Text(
+                    text = s.guardNewProfileChip,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LocalStatusColors.current.info
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun PrivateDnsCard(
+    s: AppStrings,
+    rootGranted: Boolean,
+    entries: List<PrivateDnsEntry>,
+    status: PrivateDnsSystemStatus,
+    busy: Boolean,
+    error: String?,
+    onApply: (PrivateDnsEntry) -> Unit,
+    onRefresh: () -> Unit,
+    onAddCustom: () -> Unit,
+    onRemoveCustom: (String) -> Unit
+) {
+    val matched = PrivateDnsManager.findMatchingEntry(entries, status)
+    val statusText = when (status.mode) {
+        PrivateDnsMode.OFF -> s.privateDnsStatusOff
+        PrivateDnsMode.AUTO -> s.privateDnsStatusAuto
+        PrivateDnsMode.HOSTNAME -> status.specifier.ifBlank { "Hostname" }
+    }
+    val statusColor = when (status.mode) {
+        PrivateDnsMode.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+        PrivateDnsMode.AUTO -> LocalStatusColors.current.info
+        PrivateDnsMode.HOSTNAME -> LocalStatusColors.current.ok
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(s.privateDnsTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Text(s.privateDnsSubtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GuardBadge(statusText, statusColor)
+                    TextButton(
+                        onClick = onRefresh,
+                        enabled = rootGranted && !busy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(s.privateDnsRefreshBtn, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            if (error != null) {
+                Text(error, fontFamily = MonoFont, fontSize = 11.sp, color = LocalStatusColors.current.danger)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                entries.forEach { entry ->
+                    val selected = matched?.id == entry.id
+                    FilterChip(
+                        selected = selected,
+                        enabled = rootGranted && !busy,
+                        onClick = { onApply(entry) },
+                        label = {
+                            Text(
+                                text = entry.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        trailingIcon = if (!entry.isBuiltIn) {
+                            {
+                                Text(
+                                    text = "✕",
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .clickable { onRemoveCustom(entry.id) }
+                                        .padding(horizontal = 2.dp)
+                                )
+                            }
+                        } else null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = LocalStatusColors.current.ok.copy(alpha = 0.22f),
+                            selectedLabelColor = LocalStatusColors.current.ok,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+                FilterChip(
+                    selected = false,
+                    onClick = onAddCustom,
+                    label = {
+                        Text(
+                            text = s.privateDnsAddCustomBtn,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LocalStatusColors.current.info
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateProfileDialog(
+    s: AppStrings,
+    onDismiss: () -> Unit,
+    onCreate: (name: String, copyFromCurrent: Boolean) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var copyFromCurrent by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(s.guardCreateProfileTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 32) name = it },
+                    label = { Text(s.guardProfileNameLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { copyFromCurrent = false }
+                ) {
+                    RadioButton(selected = !copyFromCurrent, onClick = { copyFromCurrent = false })
+                    Text(s.guardProfileStartEmpty, fontSize = 13.sp)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { copyFromCurrent = true }
+                ) {
+                    RadioButton(selected = copyFromCurrent, onClick = { copyFromCurrent = true })
+                    Text(s.guardProfileCopyCurrent, fontSize = 13.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(name.trim(), copyFromCurrent) },
+                enabled = name.trim().isNotEmpty()
+            ) {
+                Text(s.guardProfileCreateBtn)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancelBtn) }
+        }
+    )
+}
+
+@Composable
+private fun ManageProfileDialog(
+    s: AppStrings,
+    profile: GuardProfile,
+    canDelete: Boolean,
+    dnsEntries: List<PrivateDnsEntry>,
+    onDismiss: () -> Unit,
+    onRename: (String) -> Unit,
+    onDuplicate: () -> Unit,
+    onUpdateDns: (String?) -> Unit,
+    onDelete: () -> Unit
+) {
+    var name by remember(profile.id) { mutableStateOf(profile.name) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(s.guardManageProfileTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 32) name = it },
+                    label = { Text(s.guardProfileNameLabel) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(s.guardProfileAutoDnsLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = profile.privateDnsId == null,
+                        onClick = { onUpdateDns(null) },
+                        label = { Text(s.guardProfileDnsUnchanged, fontSize = 11.sp) }
+                    )
+                    dnsEntries.forEach { dns ->
+                        FilterChip(
+                            selected = profile.privateDnsId == dns.id,
+                            onClick = { onUpdateDns(dns.id) },
+                            label = { Text(dns.label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDuplicate,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(s.guardProfileDuplicateBtn, fontSize = 12.sp)
+                    }
+                    if (canDelete) {
+                        OutlinedButton(
+                            onClick = onDelete,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, LocalStatusColors.current.danger.copy(alpha = 0.55f))
+                        ) {
+                            Text(s.guardProfileDeleteBtn, fontSize = 12.sp, color = LocalStatusColors.current.danger)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRename(name.trim()) },
+                enabled = name.trim().isNotEmpty()
+            ) {
+                Text(s.guardProfileSaveBtn)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancelBtn) }
+        }
+    )
+}
+
+@Composable
+private fun AddCustomDnsDialog(
+    s: AppStrings,
+    onDismiss: () -> Unit,
+    onAdd: (label: String, hostname: String) -> Unit
+) {
+    var label by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf("") }
+    val trimmedHost = host.trim()
+    val validHost = PrivateDnsManager.isValidHostname(trimmedHost)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(s.privateDnsAddDialogTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { if (it.length <= 32) label = it },
+                    label = { Text(s.privateDnsLabelField) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { if (it.length <= 253) host = it },
+                    label = { Text(s.privateDnsHostField) },
+                    singleLine = true,
+                    isError = trimmedHost.isNotEmpty() && !validHost,
+                    supportingText = if (trimmedHost.isNotEmpty() && !validHost) {
+                        { Text(s.privateDnsInvalidHost, fontSize = 11.sp) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onAdd(label.trim(), trimmedHost) },
+                enabled = validHost
+            ) {
+                Text(s.privateDnsAddBtn)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancelBtn) }
+        }
+    )
 }
 
 @Composable
 private fun DeviceDownloadLimitsCard(
     s: AppStrings,
+    activeProfileId: String,
     limits: DeviceDownloadLimits,
     onSave: (DeviceDownloadLimits) -> Unit
 ) {
-    var wifi by rememberSaveable(limits.wifiMbps) { mutableStateOf(limits.wifiMbps.toString()) }
-    var mobile by rememberSaveable(limits.mobileMbps) { mutableStateOf(limits.mobileMbps.toString()) }
+    var wifi by rememberSaveable(activeProfileId, limits.wifiMbps) { mutableStateOf(limits.wifiMbps.toString()) }
+    var mobile by rememberSaveable(activeProfileId, limits.mobileMbps) { mutableStateOf(limits.mobileMbps.toString()) }
     val validRange = 0..DeviceDownloadLimits.MAX_MBPS
     val wifiRate = wifi.toIntOrNull()?.takeIf { it in validRange }
     val mobileRate = mobile.toIntOrNull()?.takeIf { it in validRange }

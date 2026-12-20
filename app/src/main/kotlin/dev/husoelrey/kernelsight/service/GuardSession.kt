@@ -1,7 +1,6 @@
 package dev.husoelrey.kernelsight.service
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -13,7 +12,10 @@ import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
 import dev.husoelrey.kernelsight.data.AppUidResolver
 import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
+import dev.husoelrey.kernelsight.data.GuardProfile
+import dev.husoelrey.kernelsight.data.GuardProfileStore
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
+import dev.husoelrey.kernelsight.data.PrivateDnsManager
 import dev.husoelrey.kernelsight.data.RootShell
 import dev.husoelrey.kernelsight.data.SpeedLimitScope
 import kotlinx.coroutines.CoroutineScope
@@ -29,8 +31,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 
@@ -58,10 +58,14 @@ object GuardSession {
     @Volatile
     private var initialized = false
     @Volatile
+    private var batteryWhitelisted = false
+    @Volatile
     private var stopping = false
     private lateinit var appCtx: Context
-    private lateinit var prefs: SharedPreferences
     private lateinit var uidResolver: AppUidResolver
+
+    val profiles: StateFlow<List<GuardProfile>> = GuardProfileStore.profiles
+    val activeProfileId: StateFlow<String> = GuardProfileStore.activeProfileId
 
     private val _rules = MutableStateFlow<List<AppGuardRule>>(emptyList())
     val rules: StateFlow<List<AppGuardRule>> = _rules.asStateFlow()
@@ -101,32 +105,119 @@ object GuardSession {
         synchronized(this) {
             if (initialized) return
             appCtx = context.applicationContext
-            prefs = appCtx.getSharedPreferences("kernelsight_guard_prefs", Context.MODE_PRIVATE)
             uidResolver = AppUidResolver(appCtx)
-            _rules.value = loadRulesFromPrefs()
-            _deviceLimits.value = DeviceDownloadLimits(
-                prefs.getInt("wifi_download_mbps", 0).coerceIn(0, DeviceDownloadLimits.MAX_MBPS),
-                prefs.getInt("mobile_download_mbps", 0).coerceIn(0, DeviceDownloadLimits.MAX_MBPS)
-            )
+            GuardProfileStore.ensureInit(appCtx)
+            PrivateDnsManager.ensureInit(appCtx)
+            syncFromActiveProfile()
             initialized = true
         }
     }
 
+    private fun syncFromActiveProfile() {
+        val active = GuardProfileStore.activeProfile()
+        _rules.value = active.rules
+        _deviceLimits.value = active.deviceLimits
+    }
+
+    fun selectProfile(context: Context, profileId: String) {
+        ensureInit(context)
+        val profile = GuardProfileStore.selectProfile(appCtx, profileId) ?: return
+        _rules.value = profile.rules
+        _deviceLimits.value = profile.deviceLimits
+        _liveStats.value = emptyMap()
+        lastSnapPassed.clear()
+        if (profile.privateDnsId != null) {
+            scope.launch {
+                PrivateDnsManager.applyEntryById(profile.privateDnsId)
+            }
+        }
+        if (_status.value.ready) {
+            scope.launch { applyRulesToKernel() }
+        }
+    }
+
+    fun cycleNextProfile(context: Context): GuardProfile {
+        ensureInit(context)
+        val nextId = GuardProfileStore.nextProfileId() ?: GuardProfileStore.activeProfileId.value
+        selectProfile(appCtx, nextId)
+        return GuardProfileStore.activeProfile()
+    }
+
+    fun createProfile(
+        context: Context,
+        name: String,
+        copyFromCurrent: Boolean,
+        privateDnsId: String? = null
+    ) {
+        ensureInit(context)
+        val created = GuardProfileStore.createProfile(appCtx, name, copyFromCurrent, privateDnsId)
+        _rules.value = created.rules
+        _deviceLimits.value = created.deviceLimits
+        if (created.privateDnsId != null) {
+            scope.launch { PrivateDnsManager.applyEntryById(created.privateDnsId) }
+        }
+        if (_status.value.ready) {
+            scope.launch { applyRulesToKernel() }
+        }
+    }
+
+    fun renameProfile(context: Context, profileId: String, newName: String) {
+        ensureInit(context)
+        GuardProfileStore.renameProfile(appCtx, profileId, newName)
+    }
+
+    fun duplicateProfile(context: Context, profileId: String, newName: String? = null) {
+        ensureInit(context)
+        val copy = GuardProfileStore.duplicateProfile(appCtx, profileId, newName) ?: return
+        _rules.value = copy.rules
+        _deviceLimits.value = copy.deviceLimits
+        if (_status.value.ready) {
+            scope.launch { applyRulesToKernel() }
+        }
+    }
+
+    fun updateProfilePrivateDns(context: Context, profileId: String, privateDnsId: String?) {
+        ensureInit(context)
+        GuardProfileStore.updateProfilePrivateDns(appCtx, profileId, privateDnsId)
+        if (profileId == GuardProfileStore.activeProfileId.value && privateDnsId != null) {
+            scope.launch { PrivateDnsManager.applyEntryById(privateDnsId) }
+        }
+    }
+
+    fun deleteProfile(context: Context, profileId: String): Boolean {
+        ensureInit(context)
+        val prevActive = GuardProfileStore.activeProfileId.value
+        val deleted = GuardProfileStore.deleteProfile(appCtx, profileId)
+        if (!deleted) return false
+        if (prevActive == profileId) {
+            val nowActive = GuardProfileStore.activeProfile()
+            _rules.value = nowActive.rules
+            _deviceLimits.value = nowActive.deviceLimits
+            if (nowActive.privateDnsId != null) {
+                scope.launch { PrivateDnsManager.applyEntryById(nowActive.privateDnsId) }
+            }
+            if (_status.value.ready) {
+                scope.launch { applyRulesToKernel() }
+            }
+        }
+        return true
+    }
+
     fun saveDeviceLimits(context: Context, limits: DeviceDownloadLimits) {
         ensureInit(context)
-        _deviceLimits.value = limits
-        prefs.edit()
-            .putInt("wifi_download_mbps", limits.wifiMbps)
-            .putInt("mobile_download_mbps", limits.mobileMbps)
-            .apply()
+        val updated = GuardProfileStore.updateActiveProfile(appCtx) { it.copy(deviceLimits = limits) }
+        _deviceLimits.value = updated.deviceLimits
         if (_status.value.ready) scope.launch { applyRulesToKernel() }
     }
 
     fun upsertRule(context: Context, rule: AppGuardRule) {
         ensureInit(context)
-        val updated = _rules.value.filterNot { it.uid == rule.uid } + rule
-        _rules.value = updated.sortedBy { it.label.lowercase() }
-        saveRulesToPrefs(_rules.value)
+        val updated = GuardProfileStore.updateActiveProfile(appCtx) { profile ->
+            val nextRules = (profile.rules.filterNot { it.uid == rule.uid } + rule)
+                .sortedBy { it.label.lowercase() }
+            profile.copy(rules = nextRules)
+        }
+        _rules.value = updated.rules
         if (_status.value.active) {
             scope.launch { applyRulesToKernel() }
         }
@@ -134,8 +225,10 @@ object GuardSession {
 
     fun removeRule(context: Context, uid: Int) {
         ensureInit(context)
-        _rules.value = _rules.value.filterNot { it.uid == uid }
-        saveRulesToPrefs(_rules.value)
+        val updated = GuardProfileStore.updateActiveProfile(appCtx) { profile ->
+            profile.copy(rules = profile.rules.filterNot { it.uid == uid })
+        }
+        _rules.value = updated.rules
         _liveStats.update { it - uid }
         if (_status.value.active) {
             scope.launch { applyRulesToKernel() }
@@ -160,6 +253,11 @@ object GuardSession {
                     return@launch
                 }
 
+                // Apply active profile's optional Private DNS if configured
+                GuardProfileStore.activeProfile().privateDnsId?.let { dnsId ->
+                    runCatching { PrivateDnsManager.applyEntryById(dnsId) }
+                }
+
                 val initialFg = detectForegroundUidOnce()
                 val initialNet = detectActiveNetwork()
                 val fgLabel = if (initialFg > 0) uidResolver.resolve(initialFg).label else ""
@@ -174,6 +272,12 @@ object GuardSession {
                 registerNetworkWatcher()
                 startForegroundWatcher(initialFg)
                 startStatsLoop()
+            }
+            if (!batteryWhitelisted) {
+                batteryWhitelisted = true
+                scope.launch {
+                    runCatching { RootShell.execRoot(buildBatteryWhitelistScript(), timeoutSec = 4L) }
+                }
             }
             applyRulesToKernel()
         }
@@ -212,15 +316,13 @@ object GuardSession {
     }
 
     private fun buildCleanupOrphanWatchersSnippet(): String = """
-        for p in /proc/[0-9]*/cmdline; do
-          c=$(tr '\0' ' ' < "${'$'}p" 2>/dev/null || true)
-          case "${'$'}c" in
-            *mFocusedApp*|*wm_set_resumed_activity*)
-              pid=${'$'}{p#/proc/}; pid=${'$'}{pid%/cmdline}
-              kill -9 "${'$'}pid" 2>/dev/null || true
-              ;;
-          esac
-        done
+        pkill -9 -f "wm_set_resumed_activity|mFocusedApp" 2>/dev/null || true
+    """.trimIndent()
+
+    private fun buildBatteryWhitelistScript(): String = """
+        dumpsys deviceidle whitelist +dev.husoelrey.kernelsight 2>/dev/null || true
+        cmd appops set dev.husoelrey.kernelsight RUN_IN_BACKGROUND allow 2>/dev/null || true
+        cmd appops set dev.husoelrey.kernelsight RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
     """.trimIndent()
 
     private fun buildInitChainsScript(): String = """
@@ -656,53 +758,5 @@ object GuardSession {
         } catch (_: Exception) {
             -1
         }
-    }
-
-    private fun loadRulesFromPrefs(): List<AppGuardRule> {
-        val raw = prefs.getString("rules_json", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            val list = ArrayList<AppGuardRule>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val pkg = o.optString("pkg")
-                val uid = try {
-                    appCtx.packageManager.getPackageUid(pkg, 0)
-                } catch (_: Exception) {
-                    o.optInt("uid", -1)
-                }
-                if (uid <= 0) continue
-                list += AppGuardRule(
-                    uid = uid,
-                    packageName = pkg,
-                    label = o.optString("label", pkg),
-                    blockBackground = o.optBoolean("block_bg", true),
-                    blockAlways = o.optBoolean("block_always", false),
-                    limitForeground = o.optBoolean("limit_fg", true),
-                    fgLimitKbps = o.optInt("fg_kbps", 1024),
-                    limitScope = SpeedLimitScope.fromId(o.optString("limit_scope", "BOTH"))
-                )
-            }
-            list.sortedBy { it.label.lowercase() }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun saveRulesToPrefs(list: List<AppGuardRule>) {
-        val arr = JSONArray()
-        for (r in list) {
-            arr.put(JSONObject().apply {
-                put("uid", r.uid)
-                put("pkg", r.packageName)
-                put("label", r.label)
-                put("block_bg", r.blockBackground)
-                put("block_always", r.blockAlways)
-                put("limit_fg", r.limitForeground)
-                put("fg_kbps", r.fgLimitKbps)
-                put("limit_scope", r.limitScope.id)
-            })
-        }
-        prefs.edit().putString("rules_json", arr.toString()).apply()
     }
 }

@@ -47,6 +47,28 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local user-configured eBPF per-app background blocker and bandwidth limiter" />
         </service>
+
+        <service
+            android:name=".service.GuardProfileTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_guard"
+            android:label="KernelSight Guard"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".service.PrivateDnsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_dns"
+            android:label="Private DNS"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>
