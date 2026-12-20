@@ -35,7 +35,7 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 
 ### 1. Guard — VPN-less Firewall & Bandwidth Shaper
 - **Device-Wide Download Limits (v5.6):** Set independent **Wi-Fi** and **Mobile Data** download caps (`1–130 Mbps` per connection, or `0` to disable). All traffic on the active interface respects the configured ceiling while Guard is running.
-- **Per-App Background Internet Blocker:** Automatically drops background packets the instant a protected app leaves the foreground (`mFocusedApp` tracking + isolated `iptables`/`ip6tables` `-m owner` + upper `CONNMARK 0x7ff00000` chains).
+- **Per-App Background Internet Blocker:** Automatically drops background packets the instant a protected app leaves the foreground (zero-polling `wm_set_resumed_activity` event tracking + isolated `iptables`/`ip6tables` `-m owner` + upper `CONNMARK 0x7ff00000` chains).
 - **Per-App Foreground Speed Limiter:** Throttle download speed per app (`256 KB/s – 5 MB/s` quick presets or `128 KB/s – 8 MB/s` custom slider) using `ifb0` + `tc tbf` (zero-drop token bucket shaping, GRO-safe).
 - **Wi-Fi / Mobile Data Split:** Apply an app's speed cap on **Mobile Data only**, **Wi-Fi + Mobile**, or **Wi-Fi only**, with live `ConnectivityManager` handover detection.
 

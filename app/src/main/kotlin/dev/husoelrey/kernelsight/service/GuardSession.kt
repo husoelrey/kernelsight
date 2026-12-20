@@ -7,6 +7,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.PowerManager
 import dev.husoelrey.kernelsight.data.ActiveNetworkType
 import dev.husoelrey.kernelsight.data.AppGuardLiveStat
 import dev.husoelrey.kernelsight.data.AppGuardRule
@@ -80,6 +81,8 @@ object GuardSession {
     private val lastSnapPassed = HashMap<Int, Long>()
 
     private var fgWatcherProc: Process? = null
+    @Volatile
+    private var fgWatcherPid: Int = -1
     private var fgWatcherJob: Job? = null
     private var statsJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -88,6 +91,7 @@ object GuardSession {
     private var appliedDeviceRates = Pair(0, 0)
 
     private val pkgRegex = Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""")
+    private val eventPkgRegex = Regex("""\[\d+,([a-zA-Z0-9_.]+)/""")
     private val markHexRegex = Regex("""0x([0-9a-fA-F]+)/0x7ff00000""")
     private val uidOwnerRegex = Regex("""owner UID match (\d+)""")
     private val tcDropBytesRegex = Regex("""dropped\s+(\d+)""")
@@ -207,8 +211,21 @@ object GuardSession {
         return "0x${shifted.toString(16)}/0x7ff00000"
     }
 
+    private fun buildCleanupOrphanWatchersSnippet(): String = """
+        for p in /proc/[0-9]*/cmdline; do
+          c=$(tr '\0' ' ' < "${'$'}p" 2>/dev/null || true)
+          case "${'$'}c" in
+            *mFocusedApp*|*wm_set_resumed_activity*)
+              pid=${'$'}{p#/proc/}; pid=${'$'}{pid%/cmdline}
+              kill -9 "${'$'}pid" 2>/dev/null || true
+              ;;
+          esac
+        done
+    """.trimIndent()
+
     private fun buildInitChainsScript(): String = """
         set -e
+        ${buildCleanupOrphanWatchersSnippet()}
         for ipt in iptables ip6tables; do
           ${'$'}ipt -w -N KS_GUARD_OUT 2>/dev/null || true
           ${'$'}ipt -w -N KS_GUARD_IN 2>/dev/null || true
@@ -262,6 +279,7 @@ object GuardSession {
     }
 
     private fun buildTeardownScript(): String = """
+        ${buildCleanupOrphanWatchersSnippet()}
         ${DeviceDownloadShaper.clearScript}
         ${buildClearIfbSnippet()}
         for ipt in iptables ip6tables; do
@@ -360,8 +378,10 @@ object GuardSession {
     private fun startStatsLoop() {
         statsJob?.cancel()
         statsJob = scope.launch {
+            val pm = appCtx.getSystemService(PowerManager::class.java)
             while (isActive && _status.value.active) {
-                delay(1500L)
+                delay(2500L)
+                if (pm?.isInteractive == false) continue
                 val currentRules = _rules.value
                 if (currentRules.isEmpty()) continue
                 val cur = applyMutex.withLock { readKernelCounters(currentRules) }
@@ -372,7 +392,7 @@ object GuardSession {
                     val totalBg = (baseDroppedBg[r.uid] ?: 0L) + c.bgDroppedBytes
                     val totalThr = (baseThrottled[r.uid] ?: 0L) + c.throttledBytes
                     val prevP = lastSnapPassed[r.uid] ?: totalPassed
-                    val deltaBps = ((totalPassed - prevP).coerceAtLeast(0L) * 1000L) / 1500L
+                    val deltaBps = ((totalPassed - prevP).coerceAtLeast(0L) * 1000L) / 2500L
                     lastSnapPassed[r.uid] = totalPassed
                     merged[r.uid] = AppGuardLiveStat(
                         uid = r.uid,
@@ -465,7 +485,7 @@ object GuardSession {
 
     private suspend fun detectForegroundUidOnce(): Int {
         val res = RootShell.execRoot(
-            "dumpsys window 2>/dev/null | grep -m1 -E 'mFocusedApp|mCurrentFocus'",
+            "dumpsys window displays 2>/dev/null | grep -m1 -E 'mFocusedApp|mCurrentFocus'",
             timeoutSec = 3L
         )
         val pkg = pkgRegex.find(res.stdout)?.groupValues?.get(1) ?: return 0
@@ -475,33 +495,47 @@ object GuardSession {
     private fun startForegroundWatcher(initialUid: Int) {
         stopForegroundWatcher()
         fgWatcherJob = scope.launch {
-            val watchCmd = """
-                while true; do
-                  dumpsys window 2>/dev/null | grep -m1 mFocusedApp || dumpsys window 2>/dev/null | grep -m1 mCurrentFocus
-                  sleep 0.7
-                done
-            """.trimIndent()
-            try {
-                val proc = ProcessBuilder("su", "-c", watchCmd).start()
-                fgWatcherProc = proc
-                var lastUid = initialUid
-                BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
-                    var line: String? = null
-                    while (isActive && br.readLine().also { line = it } != null) {
-                        val pkg = pkgRegex.find(line.orEmpty())?.groupValues?.get(1) ?: continue
-                        val uid = resolvePackageUid(pkg)
-                        if (uid > 0 && uid != lastUid) {
-                            lastUid = uid
-                            val label = uidResolver.resolve(uid).label
-                            _status.update { it.copy(foregroundUid = uid, foregroundAppLabel = label) }
-                            applyRulesToKernel()
+            // Event-driven zero-polling watcher via logd events buffer; exec replaces sh with logcat
+            // so `echo $$` gives the exact PID to kill cleanly on stop without leaving orphan shells.
+            val watchCmd = "echo \$\$; exec logcat -b events -v raw -T 1 wm_set_resumed_activity:I '*:S'"
+            var lastUid = initialUid
+            while (isActive && _status.value.active && !stopping) {
+                var proc: Process? = null
+                try {
+                    proc = ProcessBuilder("su", "-c", watchCmd).start()
+                    fgWatcherProc = proc
+                    BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
+                        val pidLine = br.readLine()?.trim()
+                        val parsedPid = pidLine?.toIntOrNull()
+                        if (parsedPid != null && parsedPid > 0) {
+                            fgWatcherPid = parsedPid
+                        }
+                        var line: String? = null
+                        while (isActive && br.readLine().also { line = it } != null) {
+                            val raw = line.orEmpty()
+                            val pkg = eventPkgRegex.find(raw)?.groupValues?.get(1) ?: continue
+                            val uid = resolvePackageUid(pkg)
+                            if (uid > 0 && uid != lastUid) {
+                                lastUid = uid
+                                val label = uidResolver.resolve(uid).label
+                                _status.update { it.copy(foregroundUid = uid, foregroundAppLabel = label) }
+                                applyRulesToKernel()
+                            }
                         }
                     }
+                } catch (_: Exception) {
+                } finally {
+                    val pidToKill = fgWatcherPid
+                    fgWatcherPid = -1
+                    if (pidToKill > 0) {
+                        runCatching { ProcessBuilder("su", "-c", "kill -TERM $pidToKill 2>/dev/null || true").start() }
+                    }
+                    try { proc?.destroyForcibly() } catch (_: Exception) {}
+                    if (fgWatcherProc === proc) fgWatcherProc = null
                 }
-            } catch (_: Exception) {
-            } finally {
-                try { fgWatcherProc?.destroy() } catch (_: Exception) {}
-                fgWatcherProc = null
+                if (isActive && _status.value.active && !stopping) {
+                    delay(1000L)
+                }
             }
         }
     }
@@ -605,7 +639,14 @@ object GuardSession {
     private fun stopForegroundWatcher() {
         fgWatcherJob?.cancel()
         fgWatcherJob = null
-        try { fgWatcherProc?.destroy() } catch (_: Exception) {}
+        val pid = fgWatcherPid
+        fgWatcherPid = -1
+        if (pid > 0) {
+            scope.launch(Dispatchers.IO) {
+                RootShell.execRoot("kill -TERM $pid 2>/dev/null || true", timeoutSec = 2L)
+            }
+        }
+        try { fgWatcherProc?.destroyForcibly() } catch (_: Exception) {}
         fgWatcherProc = null
     }
 

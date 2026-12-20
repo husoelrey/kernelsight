@@ -83,6 +83,7 @@ class GuardService : Service() {
         updateJob?.cancel()
         updateJob = serviceScope.launch {
             val nm = getSystemService(NotificationManager::class.java)
+            var lastText: String? = null
             combine(
                 GuardSession.status,
                 GuardSession.rules,
@@ -97,7 +98,8 @@ class GuardService : Service() {
                 if (!active) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
-                } else {
+                } else if (text != lastText) {
+                    lastText = text
                     nm.notify(NOTIF_ID, buildNotification("KernelSight NetGuard", text))
                 }
             }
