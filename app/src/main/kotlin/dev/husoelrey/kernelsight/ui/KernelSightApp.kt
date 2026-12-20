@@ -36,6 +36,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -79,18 +81,10 @@ import dev.husoelrey.kernelsight.data.TelemetrySnapshot
 import dev.husoelrey.kernelsight.service.CountrySummary
 import dev.husoelrey.kernelsight.service.ServerSummary
 import dev.husoelrey.kernelsight.service.TargetSession
-import dev.husoelrey.kernelsight.ui.theme.AccentAmber
-import dev.husoelrey.kernelsight.ui.theme.AccentCyan
-import dev.husoelrey.kernelsight.ui.theme.AccentEmerald
-import dev.husoelrey.kernelsight.ui.theme.AccentRose
-import dev.husoelrey.kernelsight.ui.theme.AccentViolet
-import dev.husoelrey.kernelsight.ui.theme.BgDark
-import dev.husoelrey.kernelsight.ui.theme.BorderSubtle
+import dev.husoelrey.kernelsight.ui.theme.KernelIcons
+import dev.husoelrey.kernelsight.ui.theme.LocalStatusColors
 import dev.husoelrey.kernelsight.ui.theme.MonoFont
-import dev.husoelrey.kernelsight.ui.theme.SurfaceDark
-import dev.husoelrey.kernelsight.ui.theme.SurfaceElevated
-import dev.husoelrey.kernelsight.ui.theme.TextPrimary
-import dev.husoelrey.kernelsight.ui.theme.TextSecondary
+import dev.husoelrey.kernelsight.ui.theme.ThemeMode
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,6 +92,8 @@ import java.util.Locale
 fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
     val lang by vm.language.collectAsStateWithLifecycle()
     val s = remember(lang) { stringsFor(lang) }
+    val themeMode by vm.themeMode.collectAsStateWithLifecycle()
+    val dynamicColor by vm.dynamicColor.collectAsStateWithLifecycle()
 
     val rootInfo by vm.rootInfo.collectAsStateWithLifecycle()
     val visibleApps by vm.visibleApps.collectAsStateWithLifecycle()
@@ -123,12 +119,14 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var langMenuOpen by remember { mutableStateOf(false) }
+    var themeMenuOpen by remember { mutableStateOf(false) }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var pendingAppDialog by remember { mutableStateOf<InstalledApp?>(null) }
     var pendingGuardDialog by remember { mutableStateOf<Pair<InstalledApp?, AppGuardRule?>?>(null) }
     var showWholeDeviceDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab) {
-        vm.setDeviceTabVisible(selectedTab == 3)
+    LaunchedEffect(showDiagnosticsDialog) {
+        if (showDiagnosticsDialog) vm.refreshDeviceOnce()
     }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -157,28 +155,34 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
     }
 
     Scaffold(
-        containerColor = BgDark,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = SurfaceDark,
-                    titleContentColor = TextPrimary
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showDiagnosticsDialog = true }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(if (rootInfo.granted) AccentEmerald else AccentAmber)
+                                .background(if (rootInfo.granted) LocalStatusColors.current.ok else LocalStatusColors.current.warn)
                         )
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("KernelSight", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                            Text("KernelSight", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                             Text(
                                 text = if (rootInfo.granted) s.rootReadyShort else s.rootNeededShort,
                                 fontSize = 11.sp,
-                                color = TextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -187,41 +191,103 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     if (guardStatus.active) {
                         StatusPill(
                             text = s.guardBadge,
-                            color = AccentCyan,
+                            color = LocalStatusColors.current.info,
                             modifier = Modifier
-                                .padding(end = 6.dp)
+                                .padding(end = 4.dp)
                                 .clickable { selectedTab = 1 }
                         )
                     }
                     if (ebpfStatus.running) {
                         StatusPill(
                             text = s.liveBadge,
-                            color = AccentEmerald,
+                            color = LocalStatusColors.current.ok,
                             modifier = Modifier
-                                .padding(end = 6.dp)
+                                .padding(end = 4.dp)
                                 .clickable { selectedTab = 2 }
                         )
+                    }
+                    Box {
+                        IconButton(onClick = { themeMenuOpen = true }) {
+                            Icon(
+                                imageVector = KernelIcons.Palette,
+                                contentDescription = s.themeMenuTitle,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = themeMenuOpen,
+                            onDismissRequest = { themeMenuOpen = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            listOf(
+                                ThemeMode.SYSTEM to s.themeSystem,
+                                ThemeMode.LIGHT to s.themeLight,
+                                ThemeMode.DARK to s.themeDark
+                            ).forEach { (mode, title) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = title,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (mode == themeMode) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (mode == themeMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        vm.setThemeMode(mode)
+                                        themeMenuOpen = false
+                                    }
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = s.dynamicColorLabel,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            text = if (dynamicColor) "ON" else "OFF",
+                                            fontFamily = MonoFont,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (dynamicColor) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    vm.setDynamicColor(!dynamicColor)
+                                }
+                            )
+                        }
                     }
                     Box(modifier = Modifier.padding(end = 10.dp)) {
                         Surface(
                             onClick = { langMenuOpen = true },
-                            color = SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, BorderSubtle)
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
                                 text = "${lang.badge} ▾",
                                 fontFamily = MonoFont,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = AccentCyan,
+                                color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                             )
                         }
                         DropdownMenu(
                             expanded = langMenuOpen,
                             onDismissRequest = { langMenuOpen = false },
-                            containerColor = SurfaceElevated
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             AppLanguage.entries.forEach { option ->
                                 DropdownMenuItem(
@@ -232,13 +298,13 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                                                 fontFamily = MonoFont,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 11.sp,
-                                                color = if (option == lang) AccentEmerald else AccentCyan
+                                                color = if (option == lang) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
                                             )
                                             Spacer(Modifier.width(10.dp))
                                             Text(
                                                 text = option.nativeName,
                                                 fontSize = 13.sp,
-                                                color = if (option == lang) AccentEmerald else TextPrimary
+                                                color = if (option == lang) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     },
@@ -254,27 +320,33 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 0.dp
+            ) {
                 val tabs = listOf(
-                    Triple(0, s.tabApps, "APP"),
-                    Triple(1, s.tabGuard, "GRD"),
-                    Triple(2, s.tabInspector, "NET"),
-                    Triple(3, s.tabDevice, "SYS")
+                    Triple(0, s.tabApps, KernelIcons.Apps),
+                    Triple(1, s.tabGuard, KernelIcons.Shield),
+                    Triple(2, s.tabInspector, KernelIcons.Radar)
                 )
-                tabs.forEach { (idx, label, code) ->
+                tabs.forEach { (idx, label, icon) ->
                     NavigationBarItem(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
                         icon = {
-                            Text(code, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                modifier = Modifier.size(22.dp)
+                            )
                         },
-                        label = { Text(label, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = BgDark,
-                            selectedTextColor = AccentEmerald,
-                            indicatorColor = AccentEmerald,
-                            unselectedIconColor = TextSecondary,
-                            unselectedTextColor = TextSecondary
+                            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     )
                 }
@@ -336,16 +408,20 @@ fun KernelSightApp(vm: KernelSightViewModel = viewModel()) {
                     onClear = vm::clearSession,
                     onDismissBanner = vm::dismissExportBanner
                 )
-                3 -> DeviceHealthTab(
-                    s = s,
-                    rootInfo = rootInfo,
-                    snapshot = telemetry,
-                    bpfPins = systemBpfPins,
-                    onCheckRoot = vm::refreshRoot,
-                    onRefresh = vm::refreshDeviceOnce
-                )
             }
         }
+    }
+
+    if (showDiagnosticsDialog) {
+        EngineDiagnosticsDialog(
+            s = s,
+            rootInfo = rootInfo,
+            snapshot = telemetry,
+            bpfPins = systemBpfPins,
+            onCheckRoot = vm::refreshRoot,
+            onRefresh = vm::refreshDeviceOnce,
+            onDismiss = { showDiagnosticsDialog = false }
+        )
     }
 
     // Launch & Listen / Guard Dialog for a chosen App
@@ -453,14 +529,14 @@ private fun AppsHomeTab(
     ) {
         if (!rootInfo.granted) {
             item {
-                CalmCard(borderColor = AccentAmber.copy(alpha = 0.55f)) {
-                    Text(s.rootBannerTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = AccentAmber)
+                CalmCard(borderColor = LocalStatusColors.current.warn.copy(alpha = 0.55f)) {
+                    Text(s.rootBannerTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = LocalStatusColors.current.warn)
                     Spacer(Modifier.height(4.dp))
-                    Text(s.rootBannerBody, fontSize = 12.sp, color = TextSecondary)
+                    Text(s.rootBannerBody, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                     Button(
                         onClick = onCheckRoot,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                        colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background)
                     ) {
                         Text(s.checkRootBtn, fontWeight = FontWeight.Bold)
                     }
@@ -473,9 +549,9 @@ private fun AppsHomeTab(
                 val activeName = activeTarget.app?.label ?: s.allDeviceLabel
                 Surface(
                     onClick = onOpenInspector,
-                    color = AccentEmerald.copy(alpha = 0.14f),
+                    color = LocalStatusColors.current.ok.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, LocalStatusColors.current.ok.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -484,13 +560,13 @@ private fun AppsHomeTab(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(AccentEmerald))
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(LocalStatusColors.current.ok))
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = s.listeningNowBanner(activeName),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = AccentEmerald,
+                                color = LocalStatusColors.current.ok,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -499,7 +575,7 @@ private fun AppsHomeTab(
                             text = "${s.openInspectorBtn} →",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = AccentEmerald
+                            color = LocalStatusColors.current.ok
                         )
                     }
                 }
@@ -508,9 +584,9 @@ private fun AppsHomeTab(
 
         item {
             Column {
-                Text(s.pickAppTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text(s.pickAppTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(2.dp))
-                Text(s.pickAppSubtitle, fontSize = 13.sp, color = TextSecondary)
+                Text(s.pickAppSubtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -523,12 +599,12 @@ private fun AppsHomeTab(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentEmerald,
-                    unfocusedBorderColor = BorderSubtle,
-                    focusedContainerColor = SurfaceDark,
-                    unfocusedContainerColor = SurfaceDark,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary
+                    focusedBorderColor = LocalStatusColors.current.ok,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                 )
             )
         }
@@ -541,15 +617,15 @@ private fun AppsHomeTab(
             ) {
                 Surface(
                     onClick = onWholeDeviceClicked,
-                    color = SurfaceDark,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, BorderSubtle)
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Text(
                         text = "🌐  ${s.monitorWholeDevice}",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = AccentCyan,
+                        color = LocalStatusColors.current.info,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
@@ -559,9 +635,9 @@ private fun AppsHomeTab(
                     onClick = { onToggleSystem(!showSystem) },
                     label = { Text(s.showSystemApps, fontSize = 11.sp) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = SurfaceElevated,
-                        selectedLabelColor = TextPrimary,
-                        labelColor = TextSecondary
+                        selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 )
             }
@@ -569,7 +645,7 @@ private fun AppsHomeTab(
 
         if (loading) {
             item {
-                Text(s.loadingApps, fontSize = 13.sp, color = TextSecondary, modifier = Modifier.padding(top = 16.dp))
+                Text(s.loadingApps, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
             }
         } else {
             items(apps, key = { it.packageName }) { app ->
@@ -577,9 +653,9 @@ private fun AppsHomeTab(
                 val rule = guardRulesByUid[app.uid]
                 Surface(
                     onClick = { onAppSelected(app) },
-                    color = SurfaceDark,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, if (rule != null) AccentCyan.copy(alpha = 0.45f) else BorderSubtle),
+                    border = BorderStroke(1.dp, if (rule != null) LocalStatusColors.current.info.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -593,7 +669,7 @@ private fun AppsHomeTab(
                                 text = app.label,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -601,10 +677,10 @@ private fun AppsHomeTab(
                                 Spacer(Modifier.height(3.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     if (rule.blockAlways) {
-                                        GuardBadge(s.guardBadgeAlwaysBlocked, AccentRose)
+                                        GuardBadge(s.guardBadgeAlwaysBlocked, LocalStatusColors.current.danger)
                                     } else {
-                                        if (rule.blockBackground) GuardBadge(s.guardBadgeBgBlocked, AccentAmber)
-                                        if (rule.limitForeground) GuardBadge(formatSpeedBadge(s, rule), AccentCyan)
+                                        if (rule.blockBackground) GuardBadge(s.guardBadgeBgBlocked, LocalStatusColors.current.warn)
+                                        if (rule.limitForeground) GuardBadge(formatSpeedBadge(s, rule), LocalStatusColors.current.info)
                                     }
                                 }
                             } else {
@@ -612,13 +688,13 @@ private fun AppsHomeTab(
                                     text = app.packageName,
                                     fontFamily = MonoFont,
                                     fontSize = 11.sp,
-                                    color = TextSecondary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        Text("›", fontSize = 20.sp, color = TextSecondary)
+                        Text("›", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -644,7 +720,7 @@ private fun StartListenDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceDark,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) {
@@ -652,40 +728,40 @@ private fun StartListenDialog(
                     Spacer(Modifier.width(12.dp))
                 }
                 Column {
-                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Text(subtitle, fontFamily = MonoFont, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Text(subtitle, fontFamily = MonoFont, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!rootGranted) {
-                    Text(s.rootBannerBody, fontSize = 12.sp, color = AccentAmber)
+                    Text(s.rootBannerBody, fontSize = 12.sp, color = LocalStatusColors.current.warn)
                 }
 
                 if (showGuardOption) {
                     Button(
                         onClick = onConfigureGuard,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BgDark)
+                        colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.info, contentColor = MaterialTheme.colorScheme.background)
                     ) {
                         Text("🛡️  ${s.guardConfigureAction}", fontWeight = FontWeight.Bold)
                     }
-                    HorizontalDivider(color = BorderSubtle)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(SurfaceElevated)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(s.includeFilesToggle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = TextPrimary)
-                        Text(s.includeFilesHint, fontSize = 11.sp, color = TextSecondary)
+                        Text(s.includeFilesToggle, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                        Text(s.includeFilesHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(checked = includeFiles, onCheckedChange = { includeFiles = it })
                 }
@@ -695,7 +771,7 @@ private fun StartListenDialog(
                         onClick = { onListenAndOpen(includeFiles) },
                         enabled = rootGranted,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                        colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background)
                     ) {
                         Text(s.listenAndOpenBtn, fontWeight = FontWeight.Bold)
                     }
@@ -704,16 +780,16 @@ private fun StartListenDialog(
                     onClick = { onListenOnly(includeFiles) },
                     enabled = rootGranted,
                     modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.55f))
+                    border = BorderStroke(1.dp, LocalStatusColors.current.ok.copy(alpha = 0.55f))
                 ) {
-                    Text(s.listenBackgroundBtn, color = AccentEmerald, fontWeight = FontWeight.SemiBold)
+                    Text(s.listenBackgroundBtn, color = LocalStatusColors.current.ok, fontWeight = FontWeight.SemiBold)
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(s.cancelBtn, color = TextSecondary)
+                Text(s.cancelBtn, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
@@ -752,13 +828,13 @@ private fun InspectorTab(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("🔍", fontSize = 40.sp)
                 Spacer(Modifier.height(12.dp))
-                Text(s.noSessionTitle, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text(s.noSessionTitle, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(6.dp))
-                Text(s.noSessionBody, fontSize = 13.sp, color = TextSecondary)
+                Text(s.noSessionBody, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(18.dp))
                 Button(
                     onClick = onPickAnotherApp,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background)
                 ) {
                     Text(s.chooseAppBtn, fontWeight = FontWeight.Bold)
                 }
@@ -778,7 +854,7 @@ private fun InspectorTab(
     ) {
         // Calm Session Header Card
         item {
-            CalmCard(borderColor = if (status.running) AccentEmerald.copy(alpha = 0.5f) else BorderSubtle) {
+            CalmCard(borderColor = if (status.running) LocalStatusColors.current.ok.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -792,20 +868,20 @@ private fun InspectorTab(
                             text = target.app?.label ?: s.allDeviceLabel,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (status.running) s.statusListening else s.statusPaused,
                             fontSize = 12.sp,
-                            color = if (status.running) AccentEmerald else TextSecondary
+                            color = if (status.running) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (status.running) {
                         Button(
                             onClick = onStop,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentRose, contentColor = BgDark),
+                            colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.danger, contentColor = MaterialTheme.colorScheme.background),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                         ) {
                             Text(s.stopBtn, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -813,7 +889,7 @@ private fun InspectorTab(
                     } else {
                         Button(
                             onClick = onResume,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark),
+                            colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(s.resumeBtn, fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -828,14 +904,14 @@ private fun InspectorTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CalmStatTile(realCountryCount.toString(), s.statCountries, AccentEmerald, Modifier.weight(1f))
-                    CalmStatTile(servers.size.toString(), s.statServers, AccentCyan, Modifier.weight(1f))
-                    CalmStatTile(totalRequests.toString(), s.statRequests, AccentViolet, Modifier.weight(1f))
+                    CalmStatTile(realCountryCount.toString(), s.statCountries, LocalStatusColors.current.ok, Modifier.weight(1f))
+                    CalmStatTile(servers.size.toString(), s.statServers, LocalStatusColors.current.info, Modifier.weight(1f))
+                    CalmStatTile(totalRequests.toString(), s.statRequests, LocalStatusColors.current.purple, Modifier.weight(1f))
                 }
 
                 if (status.error != null) {
                     Spacer(Modifier.height(8.dp))
-                    Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = AccentRose)
+                    Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = LocalStatusColors.current.danger)
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -848,20 +924,20 @@ private fun InspectorTab(
                         OutlinedButton(
                             onClick = onOpenTargetApp,
                             modifier = Modifier.weight(1f),
-                            border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.5f)),
+                            border = BorderStroke(1.dp, LocalStatusColors.current.ok.copy(alpha = 0.5f)),
                             contentPadding = PaddingValues(vertical = 6.dp)
                         ) {
-                            Text(s.openTargetAppBtn, fontSize = 12.sp, color = AccentEmerald)
+                            Text(s.openTargetAppBtn, fontSize = 12.sp, color = LocalStatusColors.current.ok)
                         }
                     }
                     OutlinedButton(
                         onClick = onExportJson,
                         enabled = servers.isNotEmpty() || events.isNotEmpty(),
                         modifier = Modifier.weight(1f),
-                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.5f)),
+                        border = BorderStroke(1.dp, LocalStatusColors.current.info.copy(alpha = 0.5f)),
                         contentPadding = PaddingValues(vertical = 6.dp)
                     ) {
-                        Text(s.exportJsonBtn, fontSize = 12.sp, color = AccentCyan)
+                        Text(s.exportJsonBtn, fontSize = 12.sp, color = LocalStatusColors.current.info)
                     }
                 }
             }
@@ -871,15 +947,15 @@ private fun InspectorTab(
             item {
                 Surface(
                     onClick = onDismissBanner,
-                    color = AccentCyan.copy(alpha = 0.14f),
+                    color = LocalStatusColors.current.info.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, LocalStatusColors.current.info.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "$exportBanner  (✕)",
                         fontSize = 12.sp,
-                        color = AccentCyan,
+                        color = LocalStatusColors.current.info,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
@@ -903,15 +979,15 @@ private fun InspectorTab(
                         label = { Text(label, fontSize = 12.sp) },
                         modifier = Modifier.weight(1f),
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AccentEmerald.copy(alpha = 0.2f),
-                            selectedLabelColor = AccentEmerald,
-                            labelColor = TextSecondary
+                            selectedContainerColor = LocalStatusColors.current.ok.copy(alpha = 0.2f),
+                            selectedLabelColor = LocalStatusColors.current.ok,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = subView == idx,
-                            borderColor = BorderSubtle,
-                            selectedBorderColor = AccentEmerald
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = LocalStatusColors.current.ok
                         )
                     )
                 }
@@ -921,16 +997,16 @@ private fun InspectorTab(
         if (servers.isEmpty() && subView != 2) {
             item {
                 CalmCard {
-                    Text(s.waitingTrafficTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    Text(s.waitingTrafficTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     Spacer(Modifier.height(6.dp))
-                    Text(s.waitingTrafficBody, fontSize = 13.sp, color = TextSecondary)
+                    Text(s.waitingTrafficBody, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
             when (subView) {
                 0 -> {
                     item {
-                        Text(s.tapToExpandHint, fontSize = 11.sp, color = TextSecondary)
+                        Text(s.tapToExpandHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     items(countries, key = { it.countryKey }) { c ->
                         ExpandableCountryCard(s, c)
@@ -938,7 +1014,7 @@ private fun InspectorTab(
                 }
                 1 -> {
                     item {
-                        Text(s.tapToExpandHint, fontSize = 11.sp, color = TextSecondary)
+                        Text(s.tapToExpandHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     items(servers, key = { it.key }) { srv ->
                         ExpandableServerCard(s, srv)
@@ -966,7 +1042,7 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
 
     CalmCard(
         modifier = Modifier.clickable { expanded = !expanded },
-        borderColor = if (expanded) AccentEmerald.copy(alpha = 0.45f) else BorderSubtle
+        borderColor = if (expanded) LocalStatusColors.current.ok.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -975,12 +1051,12 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
             Text(country.flag, fontSize = 26.sp)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(displayName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Text(displayName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (country.orgs.isNotEmpty()) {
                     Text(
                         text = country.orgs.joinToString(" · "),
                         fontSize = 12.sp,
-                        color = AccentCyan,
+                        color = LocalStatusColors.current.info,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -988,7 +1064,7 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
                     Text(
                         text = "${country.serverCount} ${s.serversUnit}",
                         fontSize = 12.sp,
-                        color = TextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -999,12 +1075,12 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
                     fontFamily = MonoFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
-                    color = AccentEmerald
+                    color = LocalStatusColors.current.ok
                 )
                 Text(
                     text = "${country.serverCount} ${s.serversUnit}",
                     fontSize = 10.sp,
-                    color = TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1014,13 +1090,13 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
                 modifier = Modifier.padding(top = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                HorizontalDivider(color = BorderSubtle)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 country.servers.forEach { srv ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(SurfaceElevated)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -1030,7 +1106,7 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
                                 text = srv.displayHost,
                                 fontFamily = MonoFont,
                                 fontSize = 12.sp,
-                                color = TextPrimary,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1041,7 +1117,7 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
                                 },
                                 fontFamily = MonoFont,
                                 fontSize = 10.sp,
-                                color = TextSecondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1052,7 +1128,7 @@ private fun ExpandableCountryCard(s: AppStrings, country: CountrySummary) {
                             fontFamily = MonoFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
-                            color = AccentCyan
+                            color = LocalStatusColors.current.info
                         )
                     }
                 }
@@ -1067,7 +1143,7 @@ private fun ExpandableServerCard(s: AppStrings, srv: ServerSummary) {
 
     CalmCard(
         modifier = Modifier.clickable { expanded = !expanded },
-        borderColor = if (expanded) AccentCyan.copy(alpha = 0.45f) else BorderSubtle
+        borderColor = if (expanded) LocalStatusColors.current.info.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1080,7 +1156,7 @@ private fun ExpandableServerCard(s: AppStrings, srv: ServerSummary) {
                     text = srv.displayHost,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1090,7 +1166,7 @@ private fun ExpandableServerCard(s: AppStrings, srv: ServerSummary) {
                         append(srv.intel.country.ifBlank { s.resolvingLabel })
                     },
                     fontSize = 11.sp,
-                    color = TextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1098,15 +1174,15 @@ private fun ExpandableServerCard(s: AppStrings, srv: ServerSummary) {
             Spacer(Modifier.width(8.dp))
             StatusPill(
                 text = "${srv.protocol} :${srv.port}",
-                color = if (srv.protocol == "DNS") AccentViolet else if (srv.protocol == "UDP") AccentAmber else AccentCyan
+                color = if (srv.protocol == "DNS") LocalStatusColors.current.purple else if (srv.protocol == "UDP") LocalStatusColors.current.warn else LocalStatusColors.current.info
             )
             Spacer(Modifier.width(6.dp))
-            Text("${srv.hitCount}×", fontFamily = MonoFont, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AccentEmerald)
+            Text("${srv.hitCount}×", fontFamily = MonoFont, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LocalStatusColors.current.ok)
         }
 
         AnimatedVisibility(visible = expanded) {
             Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                HorizontalDivider(color = BorderSubtle)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(4.dp))
                 DetailRow("IP", "${srv.ip}:${srv.port}")
                 if (srv.intel.hostname.isNotBlank()) DetailRow("rDNS", srv.intel.hostname)
@@ -1139,21 +1215,21 @@ private fun DetailsSubView(s: AppStrings, events: List<EbpfEvent>, onClear: () -
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${s.filesAndExecsTitle} (${fileEvents.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
-                Text(if (showFiles) "▲" else "▼", fontSize = 12.sp, color = TextSecondary)
+                Text("${s.filesAndExecsTitle} (${fileEvents.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text(if (showFiles) "▲" else "▼", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AnimatedVisibility(visible = showFiles) {
                 Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    HorizontalDivider(color = BorderSubtle)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (fileEvents.isEmpty()) {
-                        Text(s.noFilesCaptured, fontSize = 12.sp, color = TextSecondary)
+                        Text(s.noFilesCaptured, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         fileEvents.forEach { ev ->
                             Text(
                                 text = "[${ev.type.badge}] ${ev.path}",
                                 fontFamily = MonoFont,
                                 fontSize = 11.sp,
-                                color = if (ev.type == EbpfEventType.EXEC) AccentAmber else TextPrimary,
+                                color = if (ev.type == EbpfEventType.EXEC) LocalStatusColors.current.warn else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1170,12 +1246,12 @@ private fun DetailsSubView(s: AppStrings, events: List<EbpfEvent>, onClear: () -
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("${s.showRawLogsLabel} (${events.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
-                Text(if (showRaw) "▲" else "▼", fontSize = 12.sp, color = TextSecondary)
+                Text("${s.showRawLogsLabel} (${events.size})", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text(if (showRaw) "▲" else "▼", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AnimatedVisibility(visible = showRaw) {
                 Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    HorizontalDivider(color = BorderSubtle)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     events.take(40).forEach { ev ->
                         val targetStr = when (ev.type) {
                             EbpfEventType.DNS -> ev.domain.ifBlank { "${ev.daddr}:53" }
@@ -1186,7 +1262,7 @@ private fun DetailsSubView(s: AppStrings, events: List<EbpfEvent>, onClear: () -
                             text = "${ev.wallTime} [${ev.type.badge}] ${ev.comm}: $targetStr",
                             fontFamily = MonoFont,
                             fontSize = 10.sp,
-                            color = TextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1198,9 +1274,9 @@ private fun DetailsSubView(s: AppStrings, events: List<EbpfEvent>, onClear: () -
         OutlinedButton(
             onClick = onClear,
             modifier = Modifier.fillMaxWidth(),
-            border = BorderStroke(1.dp, BorderSubtle)
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Text(s.clearBtn, color = TextSecondary)
+            Text(s.clearBtn, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1208,220 +1284,59 @@ private fun DetailsSubView(s: AppStrings, events: List<EbpfEvent>, onClear: () -
 /* ==================== TAB 3: CALM EXPANDABLE DEVICE HEALTH ==================== */
 
 @Composable
-private fun DeviceHealthTab(
+private fun EngineDiagnosticsDialog(
     s: AppStrings,
     rootInfo: RootInfo,
     snapshot: TelemetrySnapshot,
     bpfPins: List<String>,
     onCheckRoot: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
 ) {
-    var expandCpu by remember { mutableStateOf(false) }
-    var expandThermal by remember { mutableStateOf(false) }
-    var expandBpf by remember { mutableStateOf(false) }
-
-    val avgMhz = if (snapshot.cpus.isNotEmpty()) snapshot.cpus.map { it.curMhz }.average().toInt() else 0
-    val peakTemp = snapshot.thermals.maxOfOrNull { it.tempC } ?: 0f
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(s.deviceOverviewTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                OutlinedButton(
-                    onClick = if (rootInfo.granted) onRefresh else onCheckRoot,
-                    border = BorderStroke(1.dp, BorderSubtle),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(if (rootInfo.granted) s.refreshBtn else s.checkRootBtn, fontSize = 12.sp, color = TextPrimary)
-                }
+                Text(s.engineDiagnosticsTitle, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                StatusPill(
+                    text = if (rootInfo.granted) s.rootReadyShort else s.rootNeededShort,
+                    color = if (rootInfo.granted) LocalStatusColors.current.ok else LocalStatusColors.current.warn
+                )
             }
-        }
-
-        // Kernel & Root Card
-        item {
-            CalmCard(borderColor = if (rootInfo.granted) AccentEmerald.copy(alpha = 0.4f) else AccentAmber.copy(alpha = 0.5f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(s.kernelCardTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-                    StatusPill(
-                        text = if (rootInfo.granted) s.rootReadyShort else s.rootNeededShort,
-                        color = if (rootInfo.granted) AccentEmerald else AccentAmber
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = if (rootInfo.granted) "Linux ${rootInfo.kernelVersion}" else s.rootBannerBody,
                     fontFamily = MonoFont,
                     fontSize = 11.sp,
-                    color = TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (rootInfo.granted) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "${s.uptimeLabel}: ${formatUptime(snapshot.uptimeSec, s)} · BTF: ${if (rootInfo.btfAvailable) "ON" else "OFF"} · SELinux: ${rootInfo.selinuxMode}",
-                        fontFamily = MonoFont,
-                        fontSize = 11.sp,
-                        color = AccentCyan
-                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DetailRow(s.uptimeLabel, formatUptime(snapshot.uptimeSec, s))
+                    DetailRow("BTF", if (rootInfo.btfAvailable) "ON" else "OFF")
+                    DetailRow("SELinux", rootInfo.selinuxMode)
+                    DetailRow(s.bpfObjectsTitle, "${bpfPins.size} pins")
                 }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = if (rootInfo.granted) onRefresh else onCheckRoot) {
+                Text(if (rootInfo.granted) s.refreshBtn else s.checkRootBtn)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.closeBtn)
             }
         }
-
-        if (rootInfo.granted) {
-            // Battery & RAM side by side
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CalmCard(modifier = Modifier.weight(1f)) {
-                        Text(s.batteryCardTitle, fontSize = 12.sp, color = TextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = if (snapshot.battery.capacityPct >= 0) "${snapshot.battery.capacityPct}%" else "-",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentEmerald
-                        )
-                        Text(
-                            text = "${snapshot.battery.status} · ${String.format(Locale.US, "%.1f°C", snapshot.battery.tempC)}",
-                            fontSize = 11.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        DetailRow(s.voltageLabel, "${snapshot.battery.voltageMv} mV")
-                        DetailRow(s.currentLabel, "${snapshot.battery.currentMa} mA")
-                    }
-
-                    CalmCard(modifier = Modifier.weight(1f)) {
-                        Text(s.memoryCardTitle, fontSize = 12.sp, color = TextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = String.format(Locale.US, "%.1f GB", snapshot.memory.usedMb / 1024f),
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentCyan
-                        )
-                        Text(
-                            text = "/ ${String.format(Locale.US, "%.1f GB", snapshot.memory.totalMb / 1024f)}",
-                            fontSize = 11.sp,
-                            color = TextSecondary
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        LinearProgressIndicator(
-                            progress = { snapshot.memory.usedRatio },
-                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-                            color = AccentCyan,
-                            trackColor = BgDark
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        DetailRow(s.availableLabel, "${snapshot.memory.availableMb} MB")
-                    }
-                }
-            }
-
-            // Expandable CPU Card (collapsed by default!)
-            item {
-                CalmCard(modifier = Modifier.clickable { expandCpu = !expandCpu }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(s.cpuCardTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-                            Text("Avg $avgMhz MHz · ${snapshot.cpus.size} cores", fontFamily = MonoFont, fontSize = 11.sp, color = AccentEmerald)
-                        }
-                        Text(if (expandCpu) s.hideDetails else s.tapForDetails, fontSize = 11.sp, color = TextSecondary)
-                    }
-                    AnimatedVisibility(visible = expandCpu) {
-                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HorizontalDivider(color = BorderSubtle)
-                            snapshot.cpus.forEach { core ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text("CPU${core.coreId}", fontFamily = MonoFont, fontSize = 11.sp, color = TextSecondary, modifier = Modifier.width(38.dp))
-                                    LinearProgressIndicator(
-                                        progress = { core.ratio },
-                                        modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(3.dp)),
-                                        color = if (core.maxMhz >= 2300) AccentAmber else AccentEmerald,
-                                        trackColor = BgDark
-                                    )
-                                    Text("${core.curMhz} MHz", fontFamily = MonoFont, fontSize = 11.sp, color = TextPrimary, modifier = Modifier.width(64.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Expandable Thermal Card (collapsed by default!)
-            item {
-                CalmCard(modifier = Modifier.clickable { expandThermal = !expandThermal }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(s.thermalCardTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-                            Text(
-                                text = "Peak ${String.format(Locale.US, "%.1f°C", peakTemp)} · ${snapshot.thermals.size} sensors",
-                                fontFamily = MonoFont,
-                                fontSize = 11.sp,
-                                color = if (peakTemp >= 50f) AccentRose else AccentAmber
-                            )
-                        }
-                        Text(if (expandThermal) s.hideDetails else s.tapForDetails, fontSize = 11.sp, color = TextSecondary)
-                    }
-                    AnimatedVisibility(visible = expandThermal) {
-                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            HorizontalDivider(color = BorderSubtle)
-                            snapshot.thermals.forEach { t ->
-                                DetailRow(t.name, String.format(Locale.US, "%.1f °C", t.tempC))
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Expandable System eBPF Objects (collapsed by default!)
-            item {
-                CalmCard(modifier = Modifier.clickable { expandBpf = !expandBpf }) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(s.bpfObjectsTitle, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-                            Text("${bpfPins.size} objects loaded", fontFamily = MonoFont, fontSize = 11.sp, color = AccentViolet)
-                        }
-                        Text(if (expandBpf) s.hideDetails else s.tapForDetails, fontSize = 11.sp, color = TextSecondary)
-                    }
-                    AnimatedVisibility(visible = expandBpf) {
-                        Column(modifier = Modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            HorizontalDivider(color = BorderSubtle)
-                            bpfPins.take(40).forEach { pin ->
-                                Text(pin, fontFamily = MonoFont, fontSize = 10.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    )
 }
 
 /* ==================== SHARED CALM COMPONENTS ==================== */
@@ -1429,16 +1344,16 @@ private fun DeviceHealthTab(
 @Composable
 private fun CalmCard(
     modifier: Modifier = Modifier,
-    borderColor: Color = BorderSubtle,
+    borderColor: Color? = null,
     content: @Composable () -> Unit
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(14.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = borderColor?.let { BorderStroke(1.dp, it) },
+        shape = MaterialTheme.shapes.medium
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             content()
         }
     }
@@ -1459,10 +1374,10 @@ private fun AppIconBox(icon: ImageBitmap?, fallbackLetter: String) {
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(SurfaceElevated),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
-            Text(fallbackLetter, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentCyan)
+            Text(fallbackLetter, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalStatusColors.current.info)
         }
     }
 }
@@ -1472,13 +1387,13 @@ private fun CalmStatTile(value: String, label: String, color: Color, modifier: M
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(SurfaceElevated)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(vertical = 10.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(value, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = color)
         Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1509,13 +1424,13 @@ private fun DetailRow(label: String, value: String) {
             .padding(vertical = 1.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(label, fontSize = 11.sp, color = TextSecondary)
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(8.dp))
         Text(
             text = value,
             fontFamily = MonoFont,
             fontSize = 11.sp,
-            color = TextPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

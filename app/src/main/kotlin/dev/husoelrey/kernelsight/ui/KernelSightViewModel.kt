@@ -26,6 +26,7 @@ import dev.husoelrey.kernelsight.service.MonitorService
 import dev.husoelrey.kernelsight.service.MonitorSession
 import dev.husoelrey.kernelsight.service.ServerSummary
 import dev.husoelrey.kernelsight.service.TargetSession
+import dev.husoelrey.kernelsight.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -54,6 +55,16 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
         AppLanguage.fromCode(prefs.getString("app_lang", AppLanguage.EN.code))
     )
     val language: StateFlow<AppLanguage> = _language.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(
+        ThemeMode.fromCode(prefs.getString("theme_mode", ThemeMode.SYSTEM.code))
+    )
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _dynamicColor = MutableStateFlow(
+        prefs.getBoolean("dynamic_color", true)
+    )
+    val dynamicColor: StateFlow<Boolean> = _dynamicColor.asStateFlow()
 
     private val _rootInfo = MutableStateFlow(RootInfo())
     val rootInfo: StateFlow<RootInfo> = _rootInfo.asStateFlow()
@@ -115,6 +126,16 @@ class KernelSightViewModel(app: Application) : AndroidViewModel(app) {
     fun setLanguage(lang: AppLanguage) {
         _language.value = lang
         prefs.edit().putString("app_lang", lang.code).apply()
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        _themeMode.value = mode
+        prefs.edit().putString("theme_mode", mode.code).apply()
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        _dynamicColor.value = enabled
+        prefs.edit().putBoolean("dynamic_color", enabled).apply()
     }
 
     fun setAppSearch(q: String) {

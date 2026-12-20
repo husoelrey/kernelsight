@@ -31,6 +31,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -63,18 +64,8 @@ import dev.husoelrey.kernelsight.data.DeviceDownloadLimits
 import dev.husoelrey.kernelsight.data.GuardRuntimeStatus
 import dev.husoelrey.kernelsight.data.RootInfo
 import dev.husoelrey.kernelsight.data.SpeedLimitScope
-import dev.husoelrey.kernelsight.ui.theme.AccentAmber
-import dev.husoelrey.kernelsight.ui.theme.AccentCyan
-import dev.husoelrey.kernelsight.ui.theme.AccentEmerald
-import dev.husoelrey.kernelsight.ui.theme.AccentRose
-import dev.husoelrey.kernelsight.ui.theme.AccentViolet
-import dev.husoelrey.kernelsight.ui.theme.BgDark
-import dev.husoelrey.kernelsight.ui.theme.BorderSubtle
+import dev.husoelrey.kernelsight.ui.theme.LocalStatusColors
 import dev.husoelrey.kernelsight.ui.theme.MonoFont
-import dev.husoelrey.kernelsight.ui.theme.SurfaceDark
-import dev.husoelrey.kernelsight.ui.theme.SurfaceElevated
-import dev.husoelrey.kernelsight.ui.theme.TextPrimary
-import dev.husoelrey.kernelsight.ui.theme.TextSecondary
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -102,9 +93,9 @@ fun GuardTab(
     ) {
         item {
             Column {
-                Text(s.guardTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                Text(s.guardTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(2.dp))
-                Text(s.guardSubtitle, fontSize = 13.sp, color = TextSecondary)
+                Text(s.guardSubtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -112,8 +103,8 @@ fun GuardTab(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                border = BorderStroke(1.dp, if (status.active) AccentEmerald.copy(alpha = 0.55f) else BorderSubtle),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = if (status.active) BorderStroke(1.dp, LocalStatusColors.current.ok.copy(alpha = 0.45f)) else null,
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -127,7 +118,7 @@ fun GuardTab(
                                 text = if (status.active) s.guardActiveLabel else s.guardOffLabel,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (status.active) AccentEmerald else TextPrimary
+                                color = if (status.active) LocalStatusColors.current.ok else MaterialTheme.colorScheme.onSurface
                             )
                             if (status.active && status.foregroundAppLabel.isNotBlank()) {
                                 val netTag = when (status.activeNetwork) {
@@ -138,10 +129,10 @@ fun GuardTab(
                                 Text(
                                     text = "${s.guardScreenAppFmt(status.foregroundAppLabel)}$netTag",
                                     fontSize = 12.sp,
-                                    color = AccentCyan
+                                    color = LocalStatusColors.current.info
                                 )
                             } else if (!rootInfo.granted) {
-                                Text(s.rootBannerBody, fontSize = 11.sp, color = AccentAmber)
+                                Text(s.rootBannerBody, fontSize = 11.sp, color = LocalStatusColors.current.warn)
                             }
                         }
                         if (rootInfo.granted) {
@@ -152,7 +143,7 @@ fun GuardTab(
                         } else {
                             Button(
                                 onClick = onCheckRoot,
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark),
+                                colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Text(s.checkRootBtn, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -162,7 +153,7 @@ fun GuardTab(
 
                     if (status.error != null) {
                         Spacer(Modifier.height(6.dp))
-                        Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = AccentRose)
+                        Text(status.error, fontFamily = MonoFont, fontSize = 11.sp, color = LocalStatusColors.current.danger)
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -174,13 +165,13 @@ fun GuardTab(
                         GuardSummaryTile(
                             value = rules.size.toString(),
                             label = s.guardProtectedApps,
-                            color = AccentCyan,
+                            color = LocalStatusColors.current.info,
                             modifier = Modifier.weight(1f)
                         )
                         GuardSummaryTile(
                             value = formatDataSize(totalSavedBytes),
                             label = s.guardSavedData,
-                            color = AccentEmerald,
+                            color = LocalStatusColors.current.ok,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -196,9 +187,8 @@ fun GuardTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                    border = BorderStroke(1.dp, BorderSubtle),
-                    shape = RoundedCornerShape(14.dp)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                shape = RoundedCornerShape(14.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -208,13 +198,13 @@ fun GuardTab(
                     ) {
                         Text("🛡️", fontSize = 34.sp)
                         Spacer(Modifier.height(8.dp))
-                        Text(s.guardEmptyTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                        Text(s.guardEmptyTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(6.dp))
-                        Text(s.guardEmptyBody, fontSize = 12.sp, color = TextSecondary)
+                        Text(s.guardEmptyBody, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(14.dp))
                         Button(
                             onClick = onAddRuleClicked,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                            colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background)
                         ) {
                             Text("+ ${s.guardAddRuleBtn}", fontWeight = FontWeight.Bold)
                         }
@@ -242,9 +232,9 @@ fun GuardTab(
                 OutlinedButton(
                     onClick = onAddRuleClicked,
                     modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.55f))
+                    border = BorderStroke(1.dp, LocalStatusColors.current.ok.copy(alpha = 0.55f))
                 ) {
-                    Text("+ ${s.guardAddRuleBtn}", color = AccentEmerald, fontWeight = FontWeight.SemiBold)
+                    Text("+ ${s.guardAddRuleBtn}", color = LocalStatusColors.current.ok, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -266,13 +256,12 @@ private fun DeviceDownloadLimitsCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, BorderSubtle),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(s.guardDeviceLimitsTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-            Text(s.guardDeviceLimitsHint, fontSize = 12.sp, color = TextSecondary)
+            Text(s.guardDeviceLimitsTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            Text(s.guardDeviceLimitsHint, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(
                 value = wifi,
                 onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) wifi = it },
@@ -317,8 +306,8 @@ private fun GuardRuleCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, if (isInForeground) AccentCyan.copy(alpha = 0.6f) else BorderSubtle),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = if (isInForeground) BorderStroke(1.dp, LocalStatusColors.current.info.copy(alpha = 0.5f)) else null,
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -333,20 +322,20 @@ private fun GuardRuleCard(
                         text = rule.label,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (rule.blockAlways) {
-                            GuardBadge(s.guardBadgeAlwaysBlocked, AccentRose)
+                            GuardBadge(s.guardBadgeAlwaysBlocked, LocalStatusColors.current.danger)
                         } else {
                             if (rule.blockBackground) {
-                                GuardBadge(s.guardBadgeBgBlocked, AccentAmber)
+                                GuardBadge(s.guardBadgeBgBlocked, LocalStatusColors.current.warn)
                             }
                             if (rule.limitForeground && rule.fgLimitKbps > 0) {
-                                GuardBadge(formatSpeedBadge(s, rule), AccentCyan)
+                                GuardBadge(formatSpeedBadge(s, rule), LocalStatusColors.current.info)
                             }
                         }
                     }
@@ -360,7 +349,7 @@ private fun GuardRuleCard(
                                 fontFamily = MonoFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
-                                color = AccentEmerald
+                                color = LocalStatusColors.current.ok
                             )
                         } else if (!isInForeground && (rule.blockBackground || rule.blockAlways)) {
                             Text(
@@ -368,7 +357,7 @@ private fun GuardRuleCard(
                                 fontFamily = MonoFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = AccentAmber
+                                color = LocalStatusColors.current.warn
                             )
                         }
                         val saved = stat.bgDroppedBytes + stat.throttledBytes
@@ -377,7 +366,7 @@ private fun GuardRuleCard(
                                 text = "−${formatDataSize(saved)}",
                                 fontFamily = MonoFont,
                                 fontSize = 10.sp,
-                                color = TextSecondary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -392,7 +381,7 @@ private fun GuardRuleCard(
                         fontFamily = MonoFont,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = AccentEmerald
+                        color = LocalStatusColors.current.ok
                     )
                 } else if (stat != null) {
                     val capBps = (rule.fgLimitKbps * 1024L).coerceAtLeast(1L)
@@ -404,8 +393,8 @@ private fun GuardRuleCard(
                             .fillMaxWidth()
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
-                        color = if (ratio > 0.85f) AccentAmber else AccentEmerald,
-                        trackColor = BgDark
+                        color = if (ratio > 0.85f) LocalStatusColors.current.warn else LocalStatusColors.current.ok,
+                        trackColor = MaterialTheme.colorScheme.background
                     )
                 }
             }
@@ -435,14 +424,14 @@ fun GuardRuleDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SurfaceDark,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GuardIcon(icon = icon, fallback = appLabel.take(1).uppercase())
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(appLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Text(packageName, fontFamily = MonoFont, fontSize = 10.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(appLabel, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Text(packageName, fontFamily = MonoFont, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         },
@@ -462,7 +451,7 @@ fun GuardRuleDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(SurfaceElevated)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .padding(12.dp)
                 ) {
                     Row(
@@ -471,8 +460,8 @@ fun GuardRuleDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(s.guardLimitFgTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                            Text(s.guardLimitFgHint, fontSize = 11.sp, color = TextSecondary)
+                            Text(s.guardLimitFgTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(s.guardLimitFgHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = limitFg && !blockAlways,
@@ -487,13 +476,13 @@ fun GuardRuleDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(s.guardMaxSpeedLabel, fontSize = 11.sp, color = TextSecondary)
+                            Text(s.guardMaxSpeedLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 text = formatSpeedKbps(speedKbps.roundToInt()),
                                 fontFamily = MonoFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
-                                color = AccentCyan
+                                color = LocalStatusColors.current.info
                             )
                         }
 
@@ -502,9 +491,9 @@ fun GuardRuleDialog(
                             onValueChange = { speedKbps = ((it / 128f).roundToInt() * 128).coerceIn(128, 8192).toFloat() },
                             valueRange = 128f..8192f,
                             colors = SliderDefaults.colors(
-                                thumbColor = AccentCyan,
-                                activeTrackColor = AccentCyan,
-                                inactiveTrackColor = BgDark
+                                thumbColor = LocalStatusColors.current.info,
+                                activeTrackColor = LocalStatusColors.current.info,
+                                inactiveTrackColor = MaterialTheme.colorScheme.background
                             )
                         )
 
@@ -521,16 +510,16 @@ fun GuardRuleDialog(
                                     onClick = { speedKbps = preset.toFloat() },
                                     label = { Text(formatSpeedKbps(preset), fontSize = 11.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentCyan.copy(alpha = 0.22f),
-                                        selectedLabelColor = AccentCyan,
-                                        labelColor = TextSecondary
+                                        selectedContainerColor = LocalStatusColors.current.info.copy(alpha = 0.22f),
+                                        selectedLabelColor = LocalStatusColors.current.info,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 )
                             }
                         }
 
                         Spacer(Modifier.height(8.dp))
-                        Text(s.guardLimitNetLabel, fontSize = 11.sp, color = TextSecondary)
+                        Text(s.guardLimitNetLabel, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(4.dp))
                         val scopeOptions = listOf(
                             SpeedLimitScope.MOBILE_ONLY to s.guardNetMobile,
@@ -550,9 +539,9 @@ fun GuardRuleDialog(
                                     onClick = { limitScope = scopeOpt },
                                     label = { Text(scopeLabel, fontSize = 11.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = AccentEmerald.copy(alpha = 0.22f),
-                                        selectedLabelColor = AccentEmerald,
-                                        labelColor = TextSecondary
+                                        selectedContainerColor = LocalStatusColors.current.ok.copy(alpha = 0.22f),
+                                        selectedLabelColor = LocalStatusColors.current.ok,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 )
                             }
@@ -569,7 +558,7 @@ fun GuardRuleDialog(
                     onCheckedChange = { blockAlways = it }
                 )
 
-                HorizontalDivider(color = BorderSubtle)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 Button(
                     onClick = {
@@ -587,7 +576,7 @@ fun GuardRuleDialog(
                         )
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = BgDark)
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalStatusColors.current.ok, contentColor = MaterialTheme.colorScheme.background)
                 ) {
                     Text(s.guardSaveRuleBtn, fontWeight = FontWeight.Bold)
                 }
@@ -596,9 +585,9 @@ fun GuardRuleDialog(
                     OutlinedButton(
                         onClick = { onRemove(uid) },
                         modifier = Modifier.fillMaxWidth(),
-                        border = BorderStroke(1.dp, AccentRose.copy(alpha = 0.55f))
+                        border = BorderStroke(1.dp, LocalStatusColors.current.danger.copy(alpha = 0.55f))
                     ) {
-                        Text(s.guardRemoveRuleBtn, color = AccentRose, fontWeight = FontWeight.SemiBold)
+                        Text(s.guardRemoveRuleBtn, color = LocalStatusColors.current.danger, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -606,7 +595,7 @@ fun GuardRuleDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(s.cancelBtn, color = TextSecondary)
+                Text(s.cancelBtn, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     )
@@ -624,14 +613,14 @@ private fun ToggleRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(SurfaceElevated)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-            Text(hint, fontSize = 11.sp, color = TextSecondary)
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+            Text(hint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
@@ -642,13 +631,13 @@ private fun GuardSummaryTile(value: String, label: String, color: Color, modifie
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(SurfaceElevated)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(vertical = 10.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(value, fontFamily = MonoFont, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = color)
         Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 11.sp, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -658,10 +647,10 @@ private fun GuardIcon(icon: ImageBitmap?, fallback: String) {
         Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
     } else {
         Box(
-            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(SurfaceElevated),
+            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
-            Text(fallback, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentCyan)
+            Text(fallback, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = LocalStatusColors.current.info)
         }
     }
 }
