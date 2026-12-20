@@ -13,7 +13,7 @@ python ebpf-engine\build_limiter.py
 $env:JAVA_HOME='C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot'
 .\gradlew.bat assembleRelease   # imzalı release APK (keystore.properties gerekir); geliştirme için assembleDebug
 ```
-Çıktı: `app\build\outputs\apk\release\app-release.apk` (veya debug: `app-debug.apk`). `*.apk`, `*.jks`, `keystore.properties`, `*.o`, `*_obj.h`, `ebpf-engine/*.so` ve `local.properties` `.gitignore`'da; commit'leme.
+Çıktı: `app\build\outputs\apk\release\app-release.apk` (veya debug: `app-debug.apk`). `*.apk`, `*.jks`, `keystore.properties`, `*.o`, `*_obj.h`, `ebpf-engine/*.so` ve `local.properties` `.gitignore`'da; commit'leme. Keystore yedeği Obsidian vault'taki `KernelSight Release Keystore Yedeği` notunda kayıtlıdır (sürüm çıkarırken yerel dosya yoksa oradan geri yükle).
 
 ## Deploy (telefon)
 ```powershell
