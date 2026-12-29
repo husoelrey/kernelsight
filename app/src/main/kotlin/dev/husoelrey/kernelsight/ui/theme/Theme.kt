@@ -3,8 +3,10 @@ package dev.husoelrey.kernelsight.ui.theme
 import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -14,11 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.core.view.WindowCompat
 
 enum class ThemeMode(val code: String) {
@@ -98,26 +98,25 @@ private val FallbackDarkColorScheme = darkColorScheme(
     surfaceContainerHighest = DarkSurfaceContainerHighest
 )
 
-/** Expressive tonal mapping: calm tinted window canvas with elevated borderless cards. */
+// Tonal surface hierarchy: calm tinted window canvas, borderless cards, visible nested rows & tracks.
 private fun ColorScheme.expressiveSurfaces(dark: Boolean): ColorScheme =
     if (dark) copy(
         background = surfaceContainerLowest,
-        surface = surfaceContainerLowest,
-        surfaceContainer = surfaceContainerHigh,
-        surfaceContainerLow = surfaceContainerLow
+        surface = surfaceContainerLowest
     ) else copy(
-        background = surfaceContainerLow,
-        surface = surfaceContainerLow,
-        surfaceContainer = Color.White,
-        surfaceContainerLow = Color.White,
-        surfaceContainerHigh = surfaceContainerLowest
+        background = surfaceContainer,
+        surface = surfaceContainer,
+        surfaceContainerLow = surfaceContainerLowest,
+        surfaceContainer = surfaceContainerLowest,
+        surfaceContainerHigh = surfaceContainerHigh,
+        surfaceContainerHighest = surfaceContainerHighest
     )
 
 private val ExpressiveShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(14.dp),
     medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(28.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
@@ -155,8 +154,9 @@ fun KernelSightTheme(
     val statusPalette = if (darkTheme) DarkStatusPalette else LightStatusPalette
 
     CompositionLocalProvider(LocalStatusColors provides statusPalette) {
-        MaterialTheme(
+        MaterialExpressiveTheme(
             colorScheme = colorScheme,
+            motionScheme = MotionScheme.expressive(),
             typography = Typography,
             shapes = ExpressiveShapes,
             content = content
