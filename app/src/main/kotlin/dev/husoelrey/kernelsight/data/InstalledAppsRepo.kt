@@ -60,7 +60,7 @@ class InstalledAppsRepo(private val context: Context) {
         iconCache[packageName]?.let { return it }
         return try {
             val drawable = pm.getApplicationIcon(packageName)
-            val bmp = drawableToBitmap(drawable, 72)
+            val bmp = drawableToBitmap(drawable, ICON_SIZE_PX)
             val img = bmp.asImageBitmap()
             iconCache[packageName] = img
             img
@@ -89,5 +89,10 @@ class InstalledAppsRepo(private val context: Context) {
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)
         return bitmap
+    }
+
+    private companion object {
+        /** Large enough for the 44 dp app icon on xxhdpi screens without upscaling blur. */
+        const val ICON_SIZE_PX = 144
     }
 }
