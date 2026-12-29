@@ -13,8 +13,8 @@ android {
     applicationId = "dev.husoelrey.kernelsight"
     minSdk = 33
     targetSdk = 35
-    versionCode = 60
-    versionName = "6.0"
+    versionCode = 61
+    versionName = "6.1"
     ndk {
       abiFilters += listOf("arm64-v8a")
     }

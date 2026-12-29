@@ -25,7 +25,7 @@ Paket: `dev.husoelrey.kernelsight`. Telefonda sorun olursa Guard kuralları `ipt
 ## Tag / yayın
 ```powershell
 git add -A; git commit -m "feat: ..."
-git tag vX.Y                 # son etiket: v6.0
+git tag vX.Y                 # son etiket: v6.1
 git push origin main --tags
 # Her sürümde imzalı release APK'yı GitHub Release'e asset olarak yükle (kullanıcı kuralı):
 Copy-Item app\build\outputs\apk\release\app-release.apk app\build\outputs\apk\release\KernelSight-vX.Y.apk
