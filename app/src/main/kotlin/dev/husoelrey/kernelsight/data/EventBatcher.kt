@@ -11,8 +11,8 @@ import kotlinx.coroutines.launch
  */
 internal class EventBatcher<T>(
     scope: CoroutineScope,
-    private val maxSize: Int = 16,
-    intervalMs: Long = 120L,
+    private val maxSize: Int = 64,
+    intervalMs: Long = 500L,
     private val onFlush: (List<T>) -> Unit
 ) {
     private val pending = ArrayList<T>(maxSize)

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -94,7 +95,7 @@ class MonitorService : Service() {
                     "Stopped"
                 }
                 Triple(targetName, text, status.running)
-            }.collect { (targetName, text, running) ->
+            }.distinctUntilChanged().collect { (targetName, text, running) ->
                 if (!running) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
