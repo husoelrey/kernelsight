@@ -41,7 +41,9 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 
 ### 2. Inspector — Live eBPF Network & App Telemetry
 - **Target & Listen:** Pick any installed app (or system UID) → **Listen & Open App** to trace its live connections in real time.
-- **DNS & Endpoint Resolution:** UDP and DNS come from read-only kprobes on `udp_sendmsg` / `udpv6_sendmsg` (GKI 6.6), TCP from `sock/inet_sock_set_state` (IPv4/IPv6), with RFC 1035 DNS QNAME parsing. If the kprobes are unavailable, the engine falls back to `raw_syscalls/sys_enter`, which misses apps that KernelSU excludes from syscall tracing. The optional file and process tracking (`openat`, `execve`) still uses that tracepoint and has the same limit.
+- **DNS & Endpoint Resolution:** UDP and DNS come from read-only kprobes on `udp_sendmsg` / `udpv6_sendmsg` (GKI 6.6), TCP from `sock/inet_sock_set_state` (IPv4/IPv6), with RFC 1035 DNS QNAME parsing.
+- **Optional File & Process Tracking:** File opens come from a kprobe on `do_filp_open`, started programs from `sched/sched_process_exec`. The same path is reported at most once every 10 seconds per app.
+- **Fallback:** If one of these probes is unavailable, the engine uses `raw_syscalls/sys_enter` for that part, which misses apps that KernelSU excludes from syscall tracing.
 - **Human-Readable Summary:** Groups endpoints by **country (with flags)**, **organization/ISP** (`ipwho.is`), and **hostname** (`rDNS` + DNS QNAME), with expandable technical details and **SAF JSON export**.
 
 - **Already-open connections:** On start, Inspector lists the app's existing TCP and connected UDP (QUIC) sockets, then keeps following them. Traffic on one UDP connection is summed into at most one event per second, and UDP loopback traffic other than DNS is left out.
