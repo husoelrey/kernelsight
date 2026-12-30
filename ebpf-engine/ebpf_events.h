@@ -43,7 +43,12 @@ struct udp_peer_val {
     u16 family;
     u16 dport;
     u8  daddr[16];
+    u32 pend_bytes;  /* payload bytes not reported yet (see UDP_AGG_NS) */
+    u64 last_ns;     /* last time this socket was reported, 0 = never */
 };
+
+/* Connected UDP sockets (QUIC etc.) are reported at most once per interval with summed bytes. */
+#define UDP_AGG_NS 1000000000ULL
 
 /* 192-byte aligned ringbuf event shared between kernel eBPF and userspace */
 struct rmx_event {

@@ -6,7 +6,8 @@
  *
  * Strictly read-only observation (passes Linux 6.6 eBPF verifier):
  *   1. tp/raw_syscalls/sys_enter  -> openat(56), execve(221)/execveat(281),
- *                                    connect(203) [peer cache], sendto(206) [UDP & DNS QNAME]
+ *                                    connect(203) [peer cache], sendto(206)/sendmsg(211)/
+ *                                    sendmmsg(269) [UDP & DNS QNAME]
  *   2. tp/sock/inet_sock_set_state -> IPv4 & IPv6 TCP connections with App UID
  */
 
@@ -25,6 +26,7 @@
 #define __NR_sendto   206
 #define __NR_sendmsg  211
 #define __NR_execve   221
+#define __NR_sendmmsg 269
 #define __NR_execveat 281
 
 /* TCP states */
@@ -183,7 +185,7 @@ int handle_sys_enter(struct tp_sys_enter_ctx *ctx) {
     /* Fast path: ignore unrelated syscalls immediately */
     if (nr != __NR_openat && nr != __NR_execve && nr != __NR_execveat &&
         nr != __NR_connect && nr != __NR_sendto && nr != __NR_sendmsg &&
-        nr != __NR_write && nr != __NR_close) {
+        nr != __NR_sendmmsg && nr != __NR_write && nr != __NR_close) {
         return 0;
     }
 
@@ -224,8 +226,8 @@ int handle_sys_enter(struct tp_sys_enter_ctx *ctx) {
     if (filter_uid != FILTER_UID_ALL && uid != filter_uid)
         return 0;
 
-    /* Handle sendto() / sendmsg() / write() on DNS or UDP sockets */
-    if (nr == __NR_sendto || nr == __NR_sendmsg || nr == __NR_write) {
+    /* Handle sendto() / sendmsg() / sendmmsg() / write() on DNS or UDP sockets */
+    if (nr == __NR_sendto || nr == __NR_sendmsg || nr == __NR_sendmmsg || nr == __NR_write) {
         if (!(mask & MASK_UDP))
             return 0;
 
@@ -244,7 +246,8 @@ int handle_sys_enter(struct tp_sys_enter_ctx *ctx) {
             if (ulen < 4 || ulen > 1500)
                 return 0;
         } else {
-            /* __NR_sendmsg(fd, struct user_msghdr *msg, flags) */
+            /* sendmsg(fd, msghdr *) or sendmmsg(fd, mmsghdr *, vlen): mmsghdr starts with a msghdr,
+             * so a batch is described by its first message and its byte count is a lower bound. */
             u64 umsg = *(volatile u64 *)&ctx->args[1];
             if (!umsg)
                 return 0;
@@ -262,6 +265,7 @@ int handle_sys_enter(struct tp_sys_enter_ctx *ctx) {
         }
 
         struct udp_peer_val peer = {};
+        struct udp_peer_val *cached = 0;
         int has_peer = 0;
 
         if (uaddr) {
@@ -270,7 +274,7 @@ int handle_sys_enter(struct tp_sys_enter_ctx *ctx) {
             }
         } else {
             u64 key = ((u64)pid << 32) | (u64)fd;
-            struct udp_peer_val *cached = bpf_map_lookup_elem(&map_udp_peers, &key);
+            cached = bpf_map_lookup_elem(&map_udp_peers, &key);
             if (cached) {
                 peer = *cached;
                 has_peer = 1;
@@ -286,6 +290,20 @@ int handle_sys_enter(struct tp_sys_enter_ctx *ctx) {
                 return 0;
             if (nr != __NR_write && peer.dport != 53 && peer.dport != 123 && peer.dport != 443)
                 return 0;
+
+            /* One QUIC stream sends hundreds of packets per second: sum them up instead of
+             * flooding the ring buffer. DNS queries are always reported one by one. */
+            if (cached && peer.dport != 53) {
+                u64 now = bpf_ktime_get_ns();
+                u32 total = cached->pend_bytes + (u32)ulen;
+                if (cached->last_ns && now - cached->last_ns < UDP_AGG_NS) {
+                    cached->pend_bytes = total;
+                    return 0;
+                }
+                cached->pend_bytes = 0;
+                cached->last_ns = now;
+                ulen = total;
+            }
         }
 
         u32 evt_type = (peer.dport == 53 && ulen >= 17 && ubuf) ? EVT_DNS : EVT_NET_UDP;
