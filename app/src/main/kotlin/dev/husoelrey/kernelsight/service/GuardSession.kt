@@ -94,6 +94,17 @@ object GuardSession {
     private var netReapplyJob: Job? = null
     private var appliedDeviceRates = Pair(0, 0)
 
+    /** The networks the current kernel rules were built for; null when they have to be applied again. */
+    @Volatile
+    private var appliedNetworks: NetworkKey? = null
+
+    private data class NetworkKey(
+        val active: ActiveNetworkType,
+        val wifi: Set<String>,
+        val mobile: Set<String>,
+        val handles: Set<Long>
+    )
+
     private val pkgRegex = Regex("""u\d+\s+([a-zA-Z0-9_.]+)/""")
     private val eventPkgRegex = Regex("""\[\d+,([a-zA-Z0-9_.]+)/""")
     private val markHexRegex = Regex("""0x([0-9a-fA-F]+)/0x7ff00000""")
@@ -297,6 +308,7 @@ object GuardSession {
                     statsJob = null
                     RootShell.execRoot(buildTeardownScript(), timeoutSec = 6L)
                     appliedDeviceRates = Pair(0, 0)
+                    appliedNetworks = null
                     basePassed.clear()
                     baseDroppedBg.clear()
                     baseThrottled.clear()
@@ -400,6 +412,8 @@ object GuardSession {
         val fgUid = _status.value.foregroundUid
         val currentRules = _rules.value
         val limits = _deviceLimits.value
+        val networks = networkKey()
+        appliedNetworks = null
 
         snapshotCountersIntoBase(currentRules)
 
@@ -464,6 +478,7 @@ object GuardSession {
                 ?: "Download speed rule failed (${res.exitCode})"
             _status.update { it.copy(error = error) }
         } else {
+            appliedNetworks = networks
             _status.update { it.copy(error = null) }
         }
     }
@@ -718,8 +733,17 @@ object GuardSession {
             if (!_status.value.active) return@launch
             val net = detectActiveNetwork()
             _status.update { it.copy(activeNetwork = net) }
-            applyRulesToKernel()
+            // Android also reports every signal strength change here; the rules do not depend on that
+            if (networkKey() != appliedNetworks) applyRulesToKernel()
         }
+    }
+
+    private fun networkKey(): NetworkKey {
+        val (wifi, mobile) = internetInterfaces()
+        val cm = appCtx.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val handles = cm?.allNetworks.orEmpty().mapTo(HashSet()) { it.networkHandle }
+        return NetworkKey(detectActiveNetwork(), wifi, mobile, handles)
     }
 
     @Suppress("DEPRECATION")
