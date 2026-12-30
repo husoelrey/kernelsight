@@ -11,6 +11,7 @@
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -25,6 +26,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -86,6 +88,24 @@ static int bpf_map_update_u32(int map_fd, uint32_t key, uint32_t value) {
     attr.value = (uint64_t)(uintptr_t)&value;
     attr.flags = BPF_ANY;
     return sys_bpf(BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr));
+}
+
+static int bpf_map_insert_new(int map_fd, const void *key, const void *value) {
+    union bpf_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.map_fd = (uint32_t)map_fd;
+    attr.key = (uint64_t)(uintptr_t)key;
+    attr.value = (uint64_t)(uintptr_t)value;
+    attr.flags = BPF_NOEXIST;
+    return sys_bpf(BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr));
+}
+
+static int bpf_map_delete(int map_fd, const void *key) {
+    union bpf_attr attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.map_fd = (uint32_t)map_fd;
+    attr.key = (uint64_t)(uintptr_t)key;
+    return sys_bpf(BPF_MAP_DELETE_ELEM, &attr, sizeof(attr));
 }
 
 static int bpf_load_tracepoint_prog(const struct bpf_insn *insns, size_t insn_cnt,
@@ -375,6 +395,172 @@ static void emit_event_json(const struct rmx_event *e) {
     fflush(stdout);
 }
 
+/* ---- Snapshot of connections that were already open before the probes were attached ---- */
+
+#define MAX_SNAPSHOT_SOCKS 1024
+
+struct open_sock {
+    unsigned long inode;
+    uint32_t uid;
+    uint16_t family;
+    uint16_t sport;
+    uint16_t dport;
+    uint8_t  is_udp;
+    uint8_t  done;
+    uint8_t  saddr[16];
+    uint8_t  daddr[16];
+};
+
+/* /proc/net prints each 32-bit address word in host byte order; storing it back restores wire order */
+static int parse_proc_addr(const char *hex, uint16_t family, uint8_t out[16]) {
+    int words = family == AF_INET ? 1 : 4;
+    memset(out, 0, 16);
+    if (strlen(hex) != (size_t)words * 8) return -1;
+    for (int i = 0; i < words; i++) {
+        uint32_t w;
+        if (sscanf(hex + i * 8, "%8x", &w) != 1) return -1;
+        memcpy(out + i * 4, &w, 4);
+    }
+    return 0;
+}
+
+static int is_local_addr(const struct open_sock *s) {
+    static const uint8_t v4mapped_loop[13] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff,127};
+    static const uint8_t v6loop[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+    if (s->family == AF_INET) return s->daddr[0] == 127;
+    return memcmp(s->daddr, v4mapped_loop, 13) == 0 || memcmp(s->daddr, v6loop, 16) == 0;
+}
+
+static size_t read_proc_net(const char *path, uint16_t family, int is_udp, uint32_t filter_uid,
+                            struct open_sock *out, size_t n, size_t cap) {
+    FILE *f = fopen(path, "re");
+    if (!f) return n;
+    char line[512];
+    while (n < cap && fgets(line, sizeof(line), f)) {
+        char lhex[33], rhex[33];
+        unsigned lport, rport, state, uid;
+        unsigned long inode;
+        if (sscanf(line, " %*d: %32[0-9A-Fa-f]:%x %32[0-9A-Fa-f]:%x %x %*s %*s %*s %u %*d %lu",
+                   lhex, &lport, rhex, &rport, &state, &uid, &inode) != 7)
+            continue;
+        if (state != 1 || rport == 0 || inode == 0) continue; /* 1 = ESTABLISHED / connected UDP */
+        if (filter_uid != FILTER_UID_ALL && uid != filter_uid) continue;
+        struct open_sock *s = &out[n];
+        memset(s, 0, sizeof(*s));
+        if (parse_proc_addr(lhex, family, s->saddr) || parse_proc_addr(rhex, family, s->daddr)) continue;
+        s->inode = inode;
+        s->uid = uid;
+        s->family = family;
+        s->sport = (uint16_t)lport;
+        s->dport = (uint16_t)rport;
+        s->is_udp = (uint8_t)is_udp;
+        if (!is_local_addr(s)) n++;
+    }
+    fclose(f);
+    return n;
+}
+
+static unsigned long fd_socket_inode(const char *path) {
+    char link[64];
+    unsigned long inode = 0;
+    ssize_t len = readlink(path, link, sizeof(link) - 1);
+    if (len <= 0) return 0;
+    link[len] = '\0';
+    return sscanf(link, "socket:[%lu]", &inode) == 1 ? inode : 0;
+}
+
+static void emit_open_sock(const struct open_sock *s, uint32_t pid) {
+    struct rmx_event e;
+    struct timespec ts;
+    char path[64];
+    memset(&e, 0, sizeof(e));
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    e.ts_ns = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    e.type = s->is_udp ? EVT_NET_UDP : EVT_NET_TCP;
+    e.pid = pid;
+    e.uid = s->uid;
+    e.family = s->family;
+    e.sport = s->sport;
+    e.dport = s->dport;
+    e.oldstate = e.newstate = 1;
+    memcpy(e.saddr, s->saddr, 16);
+    memcpy(e.daddr, s->daddr, 16);
+    snprintf(path, sizeof(path), "/proc/%u/comm", pid);
+    FILE *f = fopen(path, "re");
+    if (f) {
+        if (fgets(e.comm, sizeof(e.comm), f)) e.comm[strcspn(e.comm, "\n")] = '\0';
+        fclose(f);
+    }
+    emit_event_json(&e);
+}
+
+/*
+ * The probes only learn a UDP peer from connect(), so sockets opened earlier would stay invisible.
+ * Runs after the probes are attached: BPF_NOEXIST keeps any fresher peer they already recorded.
+ */
+static size_t snapshot_open_sockets(int fd_udp_peers, uint32_t mask, uint32_t filter_uid) {
+    struct open_sock *socks = calloc(MAX_SNAPSHOT_SOCKS, sizeof(*socks));
+    if (!socks) return 0;
+    size_t n = 0, found = 0;
+    if (mask & MASK_UDP) {
+        n = read_proc_net("/proc/net/udp", AF_INET, 1, filter_uid, socks, n, MAX_SNAPSHOT_SOCKS);
+        n = read_proc_net("/proc/net/udp6", AF_INET6, 1, filter_uid, socks, n, MAX_SNAPSHOT_SOCKS);
+    }
+    if (mask & MASK_NET) {
+        n = read_proc_net("/proc/net/tcp", AF_INET, 0, filter_uid, socks, n, MAX_SNAPSHOT_SOCKS);
+        n = read_proc_net("/proc/net/tcp6", AF_INET6, 0, filter_uid, socks, n, MAX_SNAPSHOT_SOCKS);
+    }
+
+    DIR *proc = n ? opendir("/proc") : NULL;
+    struct dirent *pe;
+    while (proc && !g_stop && (pe = readdir(proc))) {
+        char *end;
+        unsigned long pid = strtoul(pe->d_name, &end, 10);
+        if (pid == 0 || *end || pid == (unsigned long)getpid()) continue;
+
+        char path[96];
+        struct stat st;
+        snprintf(path, sizeof(path), "/proc/%lu", pid);
+        if (filter_uid != FILTER_UID_ALL && (stat(path, &st) != 0 || st.st_uid != filter_uid)) continue;
+
+        snprintf(path, sizeof(path), "/proc/%lu/fd", pid);
+        DIR *fds = opendir(path);
+        struct dirent *fe;
+        while (fds && (fe = readdir(fds))) {
+            unsigned long fd = strtoul(fe->d_name, &end, 10);
+            if (end == fe->d_name || *end) continue;
+            snprintf(path, sizeof(path), "/proc/%lu/fd/%lu", pid, fd);
+            unsigned long inode = fd_socket_inode(path);
+            if (!inode) continue;
+            for (size_t i = 0; i < n; i++) {
+                struct open_sock *s = &socks[i];
+                if (s->inode != inode) continue;
+                if (s->is_udp) {
+                    uint64_t key = ((uint64_t)pid << 32) | (uint32_t)fd;
+                    struct udp_peer_val v;
+                    memset(&v, 0, sizeof(v));
+                    v.family = s->family;
+                    v.dport = s->dport;
+                    memcpy(v.daddr, s->daddr, 16);
+                    /* Drop the entry again if the fd was closed or reused while we were looking */
+                    if (bpf_map_insert_new(fd_udp_peers, &key, &v) == 0 && fd_socket_inode(path) != inode)
+                        bpf_map_delete(fd_udp_peers, &key);
+                }
+                if (!s->done) {
+                    s->done = 1;
+                    found++;
+                    emit_open_sock(s, (uint32_t)pid);
+                }
+                break;
+            }
+        }
+        if (fds) closedir(fds);
+    }
+    if (proc) closedir(proc);
+    free(socks);
+    return found;
+}
+
 static uint64_t monotonic_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -504,7 +690,7 @@ int main(int argc, char **argv) {
     fflush(stdout);
 
     uint64_t start_sec = monotonic_sec();
-    uint64_t emitted = 0;
+    uint64_t emitted = snapshot_open_sockets(fd_udp_peers, enable_mask, filter_uid);
 
     while (!g_stop) {
         if (max_duration > 0 && (monotonic_sec() - start_sec) >= max_duration)
