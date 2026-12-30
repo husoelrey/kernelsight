@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -177,7 +178,6 @@ fun InspectorScreen(
     val fileEvents = remember(events) {
         events.filter { it.type == EbpfEventType.OPENAT || it.type == EbpfEventType.EXEC }
             .distinctBy { "${it.type}:${it.path}" }
-            .take(50)
     }
     val recentEvents = remember(events) { events.take(40) }
 
@@ -444,13 +444,15 @@ fun InspectorScreen(
                                     shape = RoundedCornerShape(18.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
+                                    // Bounded and lazy: this list can hold 200 rows and changes while listening
+                                    LazyColumn(
+                                        modifier = Modifier.heightIn(max = 420.dp),
+                                        contentPadding = PaddingValues(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        fileEvents.forEach { ev ->
+                                        items(fileEvents, key = { "${it.type}:${it.path}" }) { ev ->
                                             Text(
-                                                text = "[${ev.type.badge}] ${ev.path}",
+                                                text = if (ev.type == EbpfEventType.EXEC) "[${ev.type.badge}] ${ev.path}" else ev.path,
                                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFont),
                                                 color = if (ev.type == EbpfEventType.EXEC) {
                                                     statusColors.warn
@@ -458,7 +460,7 @@ fun InspectorScreen(
                                                     MaterialTheme.colorScheme.onSurface
                                                 },
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.StartEllipsis
                                             )
                                         }
                                     }
@@ -502,7 +504,7 @@ fun InspectorScreen(
                                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFont),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.MiddleEllipsis
                                             )
                                         }
                                     }
