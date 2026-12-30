@@ -53,7 +53,6 @@ class EbpfEngine(
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
     companion object {
-        private const val MAX_BUFFER_EVENTS = 500
         private const val HISTORY_LEN = 30
     }
 
@@ -219,17 +218,7 @@ class EbpfEngine(
             .sortedWith(compareByDescending<AppTrafficStat> { it.netCount }.thenByDescending { it.totalCount })
             .take(30)
 
-        _events.update { current ->
-            val combined = ArrayList<EbpfEvent>((batch.size + current.size).coerceAtMost(MAX_BUFFER_EVENTS))
-            for (i in batch.indices.reversed()) {
-                if (combined.size < MAX_BUFFER_EVENTS) combined.add(batch[i])
-            }
-            for (ev in current) {
-                if (combined.size >= MAX_BUFFER_EVENTS) break
-                combined.add(ev)
-            }
-            combined
-        }
+        _events.update { current -> mergeEvents(batch, current) }
     }
 
     private fun updateAppStat(ev: EbpfEvent) {
