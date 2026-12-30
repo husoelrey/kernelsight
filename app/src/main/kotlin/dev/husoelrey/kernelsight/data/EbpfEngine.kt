@@ -74,6 +74,7 @@ class EbpfEngine(
         startRateTicker()
 
         readerJob = scope.launch(Dispatchers.IO) {
+            val batcher = EventBatcher(this, onFlush = ::flushBatch)
             try {
                 val proc = ProcessBuilder("su", "-c", cmd).start()
                 activeProcess = proc
@@ -93,9 +94,6 @@ class EbpfEngine(
                     }
                 }
                 errThread.start()
-
-                val pendingBatch = ArrayList<EbpfEvent>(32)
-                var lastFlushMs = System.currentTimeMillis()
 
                 BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                     var line: String? = null
@@ -123,24 +121,13 @@ class EbpfEngine(
                                 continue
                             }
 
-                            val evt = parseEvent(obj)
-                            pendingBatch.add(evt)
-
-                            val now = System.currentTimeMillis()
-                            if (pendingBatch.size >= 16 || (now - lastFlushMs) >= 120L) {
-                                flushBatch(pendingBatch)
-                                pendingBatch.clear()
-                                lastFlushMs = now
-                            }
+                            batcher.add(parseEvent(obj))
                         } catch (_: Exception) {
                         }
                     }
                 }
 
-                if (pendingBatch.isNotEmpty()) {
-                    flushBatch(pendingBatch)
-                    pendingBatch.clear()
-                }
+                batcher.close()
 
                 val code = proc.waitFor()
                 errThread.join(500)
@@ -163,6 +150,7 @@ class EbpfEngine(
                     )
                 }
             } finally {
+                batcher.close()
                 rateTickerJob?.cancel()
                 rateTickerJob = null
                 activeProcess = null
