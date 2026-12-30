@@ -1,6 +1,6 @@
 # AGENTS.md — KernelSight (kısa reçete)
 
-Bu klasör **kendi git reposudur** (`origin` = `github.com/husoelrey/kernelsight`, public, dal `main`). Üst klasördeki `..\AGENTS.md` kırmızı çizgileri aynen geçerli: telefonda `/system`, `/vendor`, disk bölümlerine yazma yok; `reboot`/Soft Reboot için onay al. Uygulama root (KernelSU `su`) ile çalışır, sistem dosyası değiştirmez.
+Bu klasör **kendi git reposudur** (`origin` = `github.com/husoelrey/kernelsight`, public, dal `main`). `Desktop\realme-root\AGENTS.md` içindeki kırmızı çizgiler aynen geçerli: telefonda `/system`, `/vendor`, disk bölümlerine yazma yok; `reboot`/Soft Reboot için onay al. Uygulama root (KernelSU `su`) ile çalışır, sistem dosyası değiştirmez.
 
 ## Build
 ```powershell
@@ -8,6 +8,8 @@ Bu klasör **kendi git reposudur** (`origin` = `github.com/husoelrey/kernelsight
 python ebpf-engine\build_ebpf.py
 python ebpf-engine\build_guard.py
 python ebpf-engine\build_limiter.py
+# Betikler çıktıyı kopyalamaz; değişen motoru APK'nın kullandığı yere sen kopyala:
+Copy-Item ebpf-engine\librmx_ebpf_monitor.so app\src\main\jniLibs\arm64-v8a\ -Force
 # APK: JDK 21 gerekir (kurulu: C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot).
 # Sistemdeki varsayılan `java` 1.8 olduğu için önce JAVA_HOME'u ayarla; tools\jdk-25 Ghidra içindir.
 $env:JAVA_HOME='C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot'
