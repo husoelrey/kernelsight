@@ -8,11 +8,13 @@
  *   1. tp/raw_syscalls/sys_enter  -> openat(56), execve(221)/execveat(281),
  *                                    connect(203) [peer cache], sendto(206)/sendmsg(211)/
  *                                    sendmmsg(269) [UDP & DNS QNAME]
- *                                    UDP part is only the fallback for (3)
+ *                                    only the fallback for (3), (4) and (5)
  *   2. tp/sock/inet_sock_set_state -> IPv4 & IPv6 TCP connections with App UID
  *   3. kprobe/udp_sendmsg, kprobe/udpv6_sendmsg -> UDP & DNS (GKI 6.6)
+ *   4. kprobe/do_filp_open -> file opens
+ *   5. tp/sched/sched_process_exec -> started programs
  *
- * Why (3): raw_syscalls only fires for tasks carrying TIF_SYSCALL_TRACEPOINT, and recent KernelSU
+ * Why (3)-(5): raw_syscalls only fires for tasks carrying TIF_SYSCALL_TRACEPOINT, and recent KernelSU
  * versions clear that flag for ordinary apps and netd. Their syscalls are invisible to (1).
  */
 
@@ -53,6 +55,7 @@ static long  (*bpf_get_current_comm)(void *buf, u32 size_of_buf) = (void *)16;
 static long  (*bpf_probe_read_user)(void *dst, u32 size, const void *unsafe_ptr) = (void *)112;
 static long  (*bpf_probe_read_kernel)(void *dst, u32 size, const void *unsafe_ptr) = (void *)113;
 static long  (*bpf_probe_read_user_str)(void *dst, u32 size, const void *unsafe_ptr) = (void *)114;
+static long  (*bpf_probe_read_kernel_str)(void *dst, u32 size, const void *unsafe_ptr) = (void *)115;
 static void *(*bpf_ringbuf_reserve)(void *ringbuf, u64 size, u64 flags) = (void *)131;
 static void  (*bpf_ringbuf_submit)(void *data, u64 flags) = (void *)132;
 static void  (*bpf_ringbuf_discard)(void *data, u64 flags) = (void *)133;
@@ -86,6 +89,14 @@ struct bpf_map_placeholder map_udp_peers = {
     .key_size = 8,
     .value_size = sizeof(struct udp_peer_val),
     .max_entries = 2048,
+};
+
+SEC(".maps")
+struct bpf_map_placeholder map_seen = {
+    .type = 9,             /* BPF_MAP_TYPE_LRU_HASH: hash of (type, uid, path) -> last report time */
+    .key_size = 8,
+    .value_size = 8,
+    .max_entries = 4096,
 };
 
 struct tp_sys_enter_ctx {
@@ -612,6 +623,97 @@ int handle_udp_sendmsg(struct pt_regs_min *ctx) {
 SEC("kprobe/udpv6_sendmsg")
 int handle_udpv6_sendmsg(struct pt_regs_min *ctx) {
     return trace_udp_send(ctx, 1);
+}
+
+/* Starts a file/exec event if the current process passes the filters, else returns 0 */
+static __always_inline struct rmx_event *path_event(u32 type) {
+    u32 pid = (u32)(bpf_get_current_pid_tgid() >> 32);
+    u32 self_pid = cfg_get(CFG_SELF_PID, 0);
+    if (self_pid && pid == self_pid)
+        return 0;
+    u32 uid = (u32)bpf_get_current_uid_gid();
+    u32 filter_uid = cfg_get(CFG_FILTER_UID, FILTER_UID_ALL);
+    if (filter_uid != FILTER_UID_ALL && uid != filter_uid)
+        return 0;
+
+    struct rmx_event *e = bpf_ringbuf_reserve(&map_events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    __builtin_memset(e, 0, sizeof(*e));
+    e->ts_ns = bpf_ktime_get_ns();
+    e->type = type;
+    e->pid = pid;
+    e->uid = uid;
+    bpf_get_current_comm(e->comm, sizeof(e->comm));
+    return e;
+}
+
+/* e->path is zero padded, so equal paths always give equal words */
+static __always_inline int seen_recently(const struct rmx_event *e) {
+    const u64 *w = (const u64 *)e->path;
+    u64 h = 0xcbf29ce484222325ULL ^ (((u64)e->type << 32) | e->uid);
+#pragma clang loop unroll(full)
+    for (int i = 0; i < (int)(sizeof(e->path) / 8); i++) {
+        h = (h ^ w[i]) * 0x100000001b3ULL;
+        h ^= h >> 29;
+    }
+    u64 now = e->ts_ns;
+    u64 *last = bpf_map_lookup_elem(&map_seen, &h);
+    if (last && now - *last < PATH_REPEAT_NS)
+        return 1;
+    bpf_map_update_elem(&map_seen, &h, &now, 0);
+    return 0;
+}
+
+#define FMODE_EXEC 0x20 /* open done by execve itself, reported by sched_process_exec */
+
+/* struct file *do_filp_open(int dfd, struct filename *pathname, const struct open_flags *op)
+ * The path is already copied into the kernel here, so it cannot be missed by a page fault. */
+SEC("kprobe/do_filp_open")
+int handle_do_filp_open(struct pt_regs_min *ctx) {
+    u64 filename = ctx->regs[1];
+    u64 op = ctx->regs[2];
+    u32 flags = 0;
+    bpf_probe_read_kernel(&flags, sizeof(flags), (const void *)op); /* open_flags.open_flag */
+    if (flags & FMODE_EXEC)
+        return 0;
+    u64 name = 0;
+    if (bpf_probe_read_kernel(&name, sizeof(name), (const void *)filename) != 0 || !name)
+        return 0; /* filename.name */
+
+    struct rmx_event *e = path_event(EVT_OPENAT);
+    if (!e)
+        return 0;
+    e->extra = flags;
+    long n = bpf_probe_read_kernel_str(e->path, sizeof(e->path), (const void *)name);
+    if (n <= 1 || (cfg_get(CFG_NO_NOISY, 0) && is_noisy_path(e->path)) || seen_recently(e)) {
+        bpf_ringbuf_discard(e, 0);
+        return 0;
+    }
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+struct tp_sched_process_exec_ctx {
+    u64 common;
+    u32 filename_loc; /* low 16 bits: offset of the string inside this record */
+    s32 pid;
+    s32 old_pid;
+};
+
+SEC("tp/sched/sched_process_exec")
+int handle_sched_process_exec(struct tp_sched_process_exec_ctx *ctx) {
+    u32 off = ctx->filename_loc & 0xffff;
+    struct rmx_event *e = path_event(EVT_EXEC);
+    if (!e)
+        return 0;
+    if (bpf_probe_read_kernel_str(e->path, sizeof(e->path), (const char *)ctx + off) <= 1 ||
+        seen_recently(e)) {
+        bpf_ringbuf_discard(e, 0);
+        return 0;
+    }
+    bpf_ringbuf_submit(e, 0);
+    return 0;
 }
 
 SEC("license")

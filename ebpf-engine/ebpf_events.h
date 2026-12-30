@@ -50,6 +50,9 @@ struct udp_peer_val {
 /* Connected UDP sockets (QUIC etc.) are reported at most once per interval with summed bytes. */
 #define UDP_AGG_NS 1000000000ULL
 
+/* The same app opening or starting the same path again is reported at most once per interval */
+#define PATH_REPEAT_NS 10000000000ULL
+
 /* 192-byte aligned ringbuf event shared between kernel eBPF and userspace */
 struct rmx_event {
     u64 ts_ns;
