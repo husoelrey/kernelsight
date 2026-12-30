@@ -99,7 +99,7 @@ Most Android firewalls (like NetGuard or AdGuard) occupy Android's **single loca
 1. Download the latest `KernelSight-vX.Y.apk` from [**GitHub Releases**](https://github.com/husoelrey/kernelsight/releases/latest).
 2. Install via Android package installer or ADB:
    ```bash
-   adb install -r KernelSight-v6.1.apk
+   adb install -r KernelSight-v6.2.apk
    ```
 3. Open **KernelSight** and grant **Root (`su`)** permission when prompted by KernelSU / Magisk.
 
