@@ -5,7 +5,7 @@
  *   - PC QEMU GKI 6.6 virtual lab (RMX3771 real kernel Image)
  *   - Real Realme 11 Pro 5G (RMX3771, Android 15, KernelSU root)
  *
- * Strictly read-only kernel observation via BPF_PROG_TYPE_TRACEPOINT + RINGBUF.
+ * Strictly read-only kernel observation via BPF_PROG_TYPE_TRACEPOINT / KPROBE + RINGBUF.
  * Closing FDs on exit automatically detaches & unloads all eBPF programs.
  */
 
@@ -28,6 +28,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -108,12 +109,12 @@ static int bpf_map_delete(int map_fd, const void *key) {
     return sys_bpf(BPF_MAP_DELETE_ELEM, &attr, sizeof(attr));
 }
 
-static int bpf_load_tracepoint_prog(const struct bpf_insn *insns, size_t insn_cnt,
-                                    const char *prog_name) {
+static int bpf_load_prog(enum bpf_prog_type type, const struct bpf_insn *insns, size_t insn_cnt,
+                         const char *prog_name) {
     static char log_buf[65536];
     union bpf_attr attr;
     memset(&attr, 0, sizeof(attr));
-    attr.prog_type = BPF_PROG_TYPE_TRACEPOINT;
+    attr.prog_type = type;
     attr.insn_cnt = (uint32_t)insn_cnt;
     attr.insns = (uint64_t)(uintptr_t)insns;
     attr.license = (uint64_t)(uintptr_t)"GPL";
@@ -137,7 +138,7 @@ static int bpf_load_tracepoint_prog(const struct bpf_insn *insns, size_t insn_cn
 }
 
 /* Parse ELF64 monitor.bpf.o, relocate map FDs, and load named section */
-static int load_prog_from_elf(const uint8_t *elf, size_t elf_len,
+static int load_prog_from_elf(const uint8_t *elf, size_t elf_len, enum bpf_prog_type type,
                               const char *sec_name, const char *prog_name,
                               int fd_events, int fd_cfg, int fd_udp_peers) {
     if (elf_len < sizeof(Elf64_Ehdr)) return -1;
@@ -219,7 +220,7 @@ static int load_prog_from_elf(const uint8_t *elf, size_t elf_len,
         }
     }
 
-    int prog_fd = bpf_load_tracepoint_prog(insns, code_sz / sizeof(struct bpf_insn), prog_name);
+    int prog_fd = bpf_load_prog(type, insns, code_sz / sizeof(struct bpf_insn), prog_name);
     free(insns);
     return prog_fd;
 }
@@ -281,6 +282,39 @@ static int attach_tracepoint(int prog_fd, const char *category, const char *name
     }
 
     return pfd;
+}
+
+static int attach_kprobe(int prog_fd, const char *func) {
+    int type = -1;
+    FILE *f = fopen("/sys/bus/event_source/devices/kprobe/type", "re");
+    if (f) {
+        if (fscanf(f, "%d", &type) != 1) type = -1;
+        fclose(f);
+    }
+    if (type < 0) return -1;
+
+    struct perf_event_attr pe;
+    memset(&pe, 0, sizeof(pe));
+    pe.type = (uint32_t)type;
+    pe.size = sizeof(pe);
+    pe.config1 = (uint64_t)(uintptr_t)func;
+    pe.sample_period = 1;
+    pe.wakeup_events = 1;
+
+    /* One event is enough: the BPF program runs for hits on every CPU */
+    int pfd = sys_perf_event_open(&pe, -1, 0, -1, PERF_FLAG_FD_CLOEXEC);
+    if (pfd < 0) return -1;
+    if (ioctl(pfd, PERF_EVENT_IOC_SET_BPF, prog_fd) < 0 || ioctl(pfd, PERF_EVENT_IOC_ENABLE, 0) < 0) {
+        close(pfd);
+        return -1;
+    }
+    return pfd;
+}
+
+/* The kprobe programs use fixed android15-6.6 struct offsets */
+static int kernel_is_6_6(void) {
+    struct utsname u;
+    return uname(&u) == 0 && strncmp(u.release, "6.6.", 4) == 0;
 }
 
 static void print_json_escaped(const char *s, size_t max_len) {
@@ -495,8 +529,9 @@ static void emit_open_sock(const struct open_sock *s, uint32_t pid) {
 }
 
 /*
- * The probes only learn a UDP peer from connect(), so sockets opened earlier would stay invisible.
- * Runs after the probes are attached: BPF_NOEXIST keeps any fresher peer they already recorded.
+ * Lists connections opened before we started. In the syscall fallback (fd_udp_peers >= 0) it also seeds
+ * the peer map, because those probes only learn a UDP peer from connect(). Runs after the probes are
+ * attached: BPF_NOEXIST keeps any fresher peer they already recorded.
  */
 static size_t snapshot_open_sockets(int fd_udp_peers, uint32_t mask, uint32_t filter_uid) {
     struct open_sock *socks = calloc(MAX_SNAPSHOT_SOCKS, sizeof(*socks));
@@ -535,7 +570,7 @@ static size_t snapshot_open_sockets(int fd_udp_peers, uint32_t mask, uint32_t fi
             for (size_t i = 0; i < n; i++) {
                 struct open_sock *s = &socks[i];
                 if (s->inode != inode) continue;
-                if (s->is_udp) {
+                if (s->is_udp && fd_udp_peers >= 0) {
                     uint64_t key = ((uint64_t)pid << 32) | (uint32_t)fd;
                     struct udp_peer_val v;
                     memset(&v, 0, sizeof(v));
@@ -617,7 +652,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int fd_udp_peers = bpf_create_map(BPF_MAP_TYPE_HASH, sizeof(uint64_t),
+    int fd_udp_peers = bpf_create_map(BPF_MAP_TYPE_LRU_HASH, sizeof(uint64_t),
                                       sizeof(struct udp_peer_val), 2048, "rmx_udp_peers");
     if (fd_udp_peers < 0) {
         fprintf(stderr, "[ebpf] Failed to create udp_peers map: %s\n", strerror(errno));
@@ -633,10 +668,38 @@ int main(int argc, char **argv) {
 
     int prog_sys = -1, prog_net = -1;
     int perf_sys = -1, perf_net = -1;
+    int prog_udp[2] = {-1, -1}, perf_udp[2] = {-1, -1};
     int loaded_progs = 0;
+    int udp_kprobe = 0;
 
-    if (enable_mask & (MASK_OPENAT | MASK_EXEC | MASK_UDP)) {
-        prog_sys = load_prog_from_elf(monitor_bpf_obj, sizeof(monitor_bpf_obj),
+    if ((enable_mask & MASK_UDP) && kernel_is_6_6()) {
+        static const char *const funcs[2] = {"udp_sendmsg", "udpv6_sendmsg"};
+        static const char *const secs[2] = {"kprobe/udp_sendmsg", "kprobe/udpv6_sendmsg"};
+        udp_kprobe = 1;
+        for (int i = 0; i < 2 && udp_kprobe; i++) {
+            prog_udp[i] = load_prog_from_elf(monitor_bpf_obj, sizeof(monitor_bpf_obj),
+                                             BPF_PROG_TYPE_KPROBE, secs[i], funcs[i],
+                                             fd_events, fd_cfg, fd_udp_peers);
+            if (prog_udp[i] >= 0) perf_udp[i] = attach_kprobe(prog_udp[i], funcs[i]);
+            if (perf_udp[i] < 0) udp_kprobe = 0;
+        }
+        if (udp_kprobe) {
+            loaded_progs += 2;
+        } else {
+            fprintf(stderr, "[ebpf] UDP kprobes unavailable, falling back to syscall tracing\n");
+            for (int i = 0; i < 2; i++) {
+                if (perf_udp[i] >= 0) close(perf_udp[i]);
+                if (prog_udp[i] >= 0) close(prog_udp[i]);
+                perf_udp[i] = prog_udp[i] = -1;
+            }
+        }
+    }
+    /* With the kprobes active the syscall program must not report the same UDP traffic again */
+    uint32_t sys_mask = udp_kprobe ? enable_mask & ~MASK_UDP : enable_mask;
+    bpf_map_update_u32(fd_cfg, CFG_ENABLE_MASK, sys_mask);
+
+    if (sys_mask & (MASK_OPENAT | MASK_EXEC | MASK_UDP)) {
+        prog_sys = load_prog_from_elf(monitor_bpf_obj, sizeof(monitor_bpf_obj), BPF_PROG_TYPE_TRACEPOINT,
                                       "tp/raw_syscalls/sys_enter", "rmx_sys_enter",
                                       fd_events, fd_cfg, fd_udp_peers);
         if (prog_sys < 0) goto cleanup;
@@ -646,7 +709,7 @@ int main(int argc, char **argv) {
     }
 
     if (enable_mask & MASK_NET) {
-        prog_net = load_prog_from_elf(monitor_bpf_obj, sizeof(monitor_bpf_obj),
+        prog_net = load_prog_from_elf(monitor_bpf_obj, sizeof(monitor_bpf_obj), BPF_PROG_TYPE_TRACEPOINT,
                                       "tp/sock/inet_sock_set_state", "rmx_inet_state",
                                       fd_events, fd_cfg, fd_udp_peers);
         if (prog_net < 0) goto cleanup;
@@ -685,12 +748,13 @@ int main(int argc, char **argv) {
     epoll_ctl(epfd, EPOLL_CTL_ADD, fd_events, &ev);
 
     int has_btf = (access("/sys/kernel/btf/vmlinux", R_OK) == 0);
-    printf("{\"status\":\"ready\",\"pid\":%d,\"progs\":%d,\"mask\":%u,\"btf\":%s}\n",
-           (int)getpid(), loaded_progs, enable_mask, has_btf ? "true" : "false");
+    printf("{\"status\":\"ready\",\"pid\":%d,\"progs\":%d,\"mask\":%u,\"btf\":%s,\"udp\":\"%s\"}\n",
+           (int)getpid(), loaded_progs, enable_mask, has_btf ? "true" : "false",
+           udp_kprobe ? "kprobe" : "syscall");
     fflush(stdout);
 
     uint64_t start_sec = monotonic_sec();
-    uint64_t emitted = snapshot_open_sockets(fd_udp_peers, enable_mask, filter_uid);
+    uint64_t emitted = snapshot_open_sockets(udp_kprobe ? -1 : fd_udp_peers, enable_mask, filter_uid);
 
     while (!g_stop) {
         if (max_duration > 0 && (monotonic_sec() - start_sec) >= max_duration)
@@ -739,6 +803,10 @@ int main(int argc, char **argv) {
     munmap(cons_page, (size_t)page_sz);
 
 cleanup:
+    for (int i = 0; i < 2; i++) {
+        if (perf_udp[i] >= 0) close(perf_udp[i]);
+        if (prog_udp[i] >= 0) close(prog_udp[i]);
+    }
     if (perf_sys >= 0) close(perf_sys);
     if (perf_net >= 0) close(perf_net);
     if (prog_sys >= 0) close(prog_sys);

@@ -8,7 +8,12 @@
  *   1. tp/raw_syscalls/sys_enter  -> openat(56), execve(221)/execveat(281),
  *                                    connect(203) [peer cache], sendto(206)/sendmsg(211)/
  *                                    sendmmsg(269) [UDP & DNS QNAME]
+ *                                    UDP part is only the fallback for (3)
  *   2. tp/sock/inet_sock_set_state -> IPv4 & IPv6 TCP connections with App UID
+ *   3. kprobe/udp_sendmsg, kprobe/udpv6_sendmsg -> UDP & DNS (GKI 6.6)
+ *
+ * Why (3): raw_syscalls only fires for tasks carrying TIF_SYSCALL_TRACEPOINT, and recent KernelSU
+ * versions clear that flag for ordinary apps and netd. Their syscalls are invisible to (1).
  */
 
 #include "ebpf_events.h"
@@ -46,6 +51,7 @@ static u64   (*bpf_get_current_pid_tgid)(void) = (void *)14;
 static u64   (*bpf_get_current_uid_gid)(void) = (void *)15;
 static long  (*bpf_get_current_comm)(void *buf, u32 size_of_buf) = (void *)16;
 static long  (*bpf_probe_read_user)(void *dst, u32 size, const void *unsafe_ptr) = (void *)112;
+static long  (*bpf_probe_read_kernel)(void *dst, u32 size, const void *unsafe_ptr) = (void *)113;
 static long  (*bpf_probe_read_user_str)(void *dst, u32 size, const void *unsafe_ptr) = (void *)114;
 static void *(*bpf_ringbuf_reserve)(void *ringbuf, u64 size, u64 flags) = (void *)131;
 static void  (*bpf_ringbuf_submit)(void *data, u64 flags) = (void *)132;
@@ -76,7 +82,7 @@ struct bpf_map_placeholder map_cfg = {
 
 SEC(".maps")
 struct bpf_map_placeholder map_udp_peers = {
-    .type = 1,             /* BPF_MAP_TYPE_HASH */
+    .type = 9,             /* BPF_MAP_TYPE_LRU_HASH */
     .key_size = 8,
     .value_size = sizeof(struct udp_peer_val),
     .max_entries = 2048,
@@ -466,6 +472,146 @@ int handle_inet_sock_set_state(struct tp_inet_sock_set_state_ctx *ctx) {
 
     bpf_ringbuf_submit(e, 0);
     return 0;
+}
+
+/* Struct offsets on the frozen android15-6.6 GKI ABI (checked against /sys/kernel/btf/vmlinux) */
+#define SK_DADDR        0
+#define SK_DPORT        12
+#define SK_V6_DADDR     56
+#define SK_UID          576
+#define MSG_NAME        0
+#define MSG_ITER_TYPE   16
+#define MSG_IOV_OFFSET  24
+#define MSG_ITER_PTR    32
+#define ITER_IOVEC      0
+#define ITER_UBUF       5
+
+struct pt_regs_min {
+    u64 regs[31];
+    u64 sp;
+    u64 pc;
+    u64 pstate;
+};
+
+static __always_inline int same_peer(const struct udp_peer_val *a, const struct udp_peer_val *b) {
+    const u32 *x = (const u32 *)a->daddr, *y = (const u32 *)b->daddr;
+    return a->family == b->family && a->dport == b->dport &&
+           x[0] == y[0] && x[1] == y[1] && x[2] == y[2] && x[3] == y[3];
+}
+
+static __always_inline int trace_udp_send(struct pt_regs_min *ctx, int v6) {
+    u64 sk = ctx->regs[0];
+    u64 msg = ctx->regs[1];
+    u32 len = (u32)ctx->regs[2];
+
+    /* Socket owner, not current: netd hands its DNS sockets over to the app that asked */
+    u32 uid = 0;
+    if (bpf_probe_read_kernel(&uid, sizeof(uid), (const void *)(sk + SK_UID)) != 0)
+        return 0;
+    u32 filter_uid = cfg_get(CFG_FILTER_UID, FILTER_UID_ALL);
+    if (filter_uid != FILTER_UID_ALL && uid != filter_uid)
+        return 0;
+
+    struct udp_peer_val peer = {};
+    u16 port = 0;
+    u64 name = 0;
+    bpf_probe_read_kernel(&name, sizeof(name), (const void *)(msg + MSG_NAME));
+    if (name) {
+        u16 fam = 0;
+        bpf_probe_read_kernel(&fam, sizeof(fam), (const void *)name);
+        if (fam != (v6 ? AF_INET6 : AF_INET))
+            return 0; /* IPv4 on an IPv6 socket continues into udp_sendmsg and is counted there */
+        bpf_probe_read_kernel(&port, sizeof(port), (const void *)(name + 2));
+        if (v6)
+            bpf_probe_read_kernel(peer.daddr, 16, (const void *)(name + 8));
+        else
+            bpf_probe_read_kernel(peer.daddr, 4, (const void *)(name + 4));
+    } else {
+        bpf_probe_read_kernel(&port, sizeof(port), (const void *)(sk + SK_DPORT));
+        if (v6)
+            bpf_probe_read_kernel(peer.daddr, 16, (const void *)(sk + SK_V6_DADDR));
+        else
+            bpf_probe_read_kernel(peer.daddr, 4, (const void *)(sk + SK_DADDR));
+    }
+    peer.family = v6 ? AF_INET6 : AF_INET;
+    peer.dport = bswap16(port);
+    if (peer.dport == 0)
+        return 0;
+    if (v6) {
+        const u32 *w = (const u32 *)peer.daddr;
+        if (w[0] == 0 && w[1] == 0 && w[2] == 0xffff0000U)
+            return 0; /* IPv4-mapped: also continues into udp_sendmsg */
+        if (peer.dport != 53 && w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0x01000000U)
+            return 0; /* ::1 never leaves the device */
+    } else if (peer.dport != 53 && peer.daddr[0] == 127) {
+        return 0; /* loopback; DNS is kept because local ad blockers listen there */
+    }
+
+    /* Same summing rule as the syscall path; DNS queries are always reported one by one */
+    u64 now = bpf_ktime_get_ns();
+    if (peer.dport != 53) {
+        u64 key = sk;
+        struct udp_peer_val *old = bpf_map_lookup_elem(&map_udp_peers, &key);
+        if (old && same_peer(old, &peer)) {
+            u32 total = old->pend_bytes + len;
+            if (now - old->last_ns < UDP_AGG_NS) {
+                old->pend_bytes = total;
+                return 0;
+            }
+            old->pend_bytes = 0;
+            old->last_ns = now;
+            len = total;
+        } else {
+            peer.last_ns = now;
+            bpf_map_update_elem(&map_udp_peers, &key, &peer, 0);
+        }
+    }
+
+    u64 ubuf = 0;
+    if (peer.dport == 53 && len >= 17) {
+        u8 iter_type = 0xff;
+        u64 off = 0;
+        bpf_probe_read_kernel(&iter_type, sizeof(iter_type), (const void *)(msg + MSG_ITER_TYPE));
+        bpf_probe_read_kernel(&off, sizeof(off), (const void *)(msg + MSG_IOV_OFFSET));
+        bpf_probe_read_kernel(&ubuf, sizeof(ubuf), (const void *)(msg + MSG_ITER_PTR));
+        if (iter_type == ITER_IOVEC) {
+            u64 iov = ubuf;
+            ubuf = 0;
+            bpf_probe_read_kernel(&ubuf, sizeof(ubuf), (const void *)iov);
+        } else if (iter_type != ITER_UBUF) {
+            ubuf = 0;
+        }
+        if (ubuf)
+            ubuf += off;
+    }
+
+    struct rmx_event *e = bpf_ringbuf_reserve(&map_events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    __builtin_memset(e, 0, sizeof(*e));
+    e->ts_ns = now;
+    e->type = ubuf ? EVT_DNS : EVT_NET_UDP;
+    e->pid = (u32)(bpf_get_current_pid_tgid() >> 32);
+    e->uid = uid;
+    e->extra = len;
+    e->family = peer.family;
+    e->dport = peer.dport;
+    __builtin_memcpy(e->daddr, peer.daddr, sizeof(e->daddr));
+    bpf_get_current_comm(e->comm, sizeof(e->comm));
+    if (ubuf)
+        bpf_probe_read_user(e->path, 96, (const void *)(ubuf + 12));
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+SEC("kprobe/udp_sendmsg")
+int handle_udp_sendmsg(struct pt_regs_min *ctx) {
+    return trace_udp_send(ctx, 0);
+}
+
+SEC("kprobe/udpv6_sendmsg")
+int handle_udpv6_sendmsg(struct pt_regs_min *ctx) {
+    return trace_udp_send(ctx, 1);
 }
 
 SEC("license")

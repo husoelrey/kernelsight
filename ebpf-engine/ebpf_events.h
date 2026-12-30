@@ -38,7 +38,7 @@ typedef int64_t  s64;
 
 #define FILTER_UID_ALL  0xFFFFFFFFU
 
-/* Tracked connected UDP/DNS socket peer keyed by ((u64)pid << 32) | fd */
+/* Last known UDP peer. Key: socket address (kprobe path) or ((u64)pid << 32) | fd (syscall path) */
 struct udp_peer_val {
     u16 family;
     u16 dport;
